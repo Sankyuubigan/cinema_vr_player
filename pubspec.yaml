@@ -1,0 +1,28 @@
+name: vr_video_player
+description: Immersive VR cinema video player with AV1 support for Android 9+.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.5.0
+  flutter: ">=3.24.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  media_kit: ^1.2.6
+  media_kit_video: ^2.0.1
+  media_kit_libs_video: ^1.0.7
+  flutter_bloc: ^8.1.6
+  bloc: ^8.1.4
+  get_it: ^7.7.0
+  sensors_plus: ^6.1.0
+  path_provider: ^2.1.5
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
