@@ -27,6 +27,7 @@ class PlayerScreen extends StatefulWidget {
 class _PlayerScreenState extends State<PlayerScreen> {
   late final PlayerCubit _cubit;
   late final GyroscopeController _gyro;
+  // Get a FRESH instance from the factory every time the screen is created.
   final PlayerRepository _repository = sl<PlayerRepository>();
   bool _released = false;
 
@@ -39,11 +40,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _cubit.load();
   }
 
-  /// Stop playback and free the engine. The engine is a DI singleton, so after
-  /// disposal we also reset the singleton — otherwise the next opened file would
-  /// reuse a disposed player and the current one would keep playing silently in
-  /// the background (the reported "stuck in memory" bug). Every failure is
-  /// logged (§2.2), never swallowed.
+  /// Stop playback and free the engine. Because we use a factory now,
+  /// we just dispose the instance and let GC clean it up. No need to reset
+  /// singletons.
   Future<void> _releasePlayer() async {
     if (_released) return;
     _released = true;
@@ -58,11 +57,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
       AppLogger.e('dispose on exit failed: $e\n$st');
     }
     try {
-      sl.resetLazySingleton<PlayerRepository>();
-    } catch (e, st) {
-      AppLogger.e('reset singleton on exit failed: $e\n$st');
-    }
-    try {
       await sl<NativeVideoPicker>().releaseLast();
     } catch (e, st) {
       AppLogger.e('release video fd on exit failed: $e\n$st');
@@ -72,7 +66,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void dispose() {
     _gyro.dispose();
-    // Ensure the engine is released even if the screen is removed without a pop.
     unawaited(_releasePlayer());
     _cubit.close();
     super.dispose();
@@ -80,8 +73,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // dispose() releases the engine (pause + dispose + reset singleton), so a
-    // back press stops playback instead of leaving it stuck in the background.
     return Scaffold(
       body: BlocBuilder<PlayerCubit, PlayerState>(
         bloc: _cubit,

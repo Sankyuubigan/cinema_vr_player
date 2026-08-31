@@ -3,15 +3,27 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../../app/di.dart';
+import '../../../../core/constants/app_constants.dart';
+import '../../domain/entities/resolution_mode.dart';
+import '../cinema/gyroscope_controller.dart';
 import '../cubit/player_cubit.dart';
 import '../cubit/player_state.dart';
+import '../settings/settings_screen.dart';
 
 /// Touch controls overlay for normal (non-VR) mode.
-/// Tap anywhere to toggle visibility; auto-hides after a few seconds.
+/// Contains all playback, zoom, recenter, and navigation buttons.
 class ControlsOverlay extends StatefulWidget {
   final PlayerCubit cubit;
+  final GyroscopeController gyro;
+  final ValueNotifier<double> zoom;
 
-  const ControlsOverlay(this.cubit, {super.key});
+  const ControlsOverlay({
+    super.key,
+    required this.cubit,
+    required this.gyro,
+    required this.zoom,
+  });
 
   @override
   State<ControlsOverlay> createState() => _ControlsOverlayState();
@@ -30,7 +42,7 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
   void _scheduleHide() {
     _hideTimer?.cancel();
     if (_visible) {
-      _hideTimer = Timer(const Duration(seconds: 3), () {
+      _hideTimer = Timer(const Duration(seconds: 4), () {
         if (mounted) setState(() => _visible = false);
       });
     }
@@ -55,10 +67,6 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    // A full-screen toggle layer (always present so taps are never lost after
-    // auto-hide) sits behind the controls. Tapping the video area shows/hides
-    // the controls; the controls panel itself absorbs taps so pressing a
-    // button does not also toggle the overlay.
     return Stack(
       children: [
         GestureDetector(
@@ -66,7 +74,56 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
           behavior: HitTestBehavior.opaque,
           child: const SizedBox.expand(),
         ),
-        if (_visible)
+        if (_visible) ...[
+          // Top Bar
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Colors.black.withOpacity(0.8), Colors.transparent],
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.arrow_back, color: Colors.white),
+                        tooltip: 'Назад',
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        icon: const Icon(Icons.settings, color: Colors.white),
+                        tooltip: 'Настройки',
+                        onPressed: () async {
+                          _hideTimer?.cancel();
+                          await Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                          );
+                          widget.cubit.setResolution(sl<PlaybackSettings>().mode);
+                          _scheduleHide();
+                        },
+                      ),
+                    ],
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.visibility, color: Colors.white),
+                    tooltip: 'VR Режим',
+                    onPressed: () => widget.cubit.toggleViewMode(),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          // Bottom Bar
           Positioned(
             left: 0,
             right: 0,
@@ -80,23 +137,68 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
                     begin: Alignment.bottomCenter,
                     end: Alignment.topCenter,
                     colors: [
+                      Colors.black.withOpacity(0.95),
                       Colors.black.withOpacity(0.6),
                       Colors.transparent,
                     ],
                   ),
                 ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    _ProgressAndButtons(cubit: widget.cubit, format: _format),
-                    const SizedBox(height: 8),
-                    _VolumeRow(cubit: widget.cubit),
-                    const SizedBox(height: 16),
-                  ],
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      _ExtraControls(gyro: widget.gyro, zoom: widget.zoom),
+                      const SizedBox(height: 16),
+                      _ProgressAndButtons(cubit: widget.cubit, format: _format),
+                      const SizedBox(height: 16),
+                      _VolumeRow(cubit: widget.cubit),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
+        ]
+      ],
+    );
+  }
+}
+
+class _ExtraControls extends StatelessWidget {
+  final GyroscopeController gyro;
+  final ValueNotifier<double> zoom;
+
+  const _ExtraControls({required this.gyro, required this.zoom});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        IconButton(
+          icon: const Icon(Icons.zoom_out, color: Colors.white),
+          tooltip: 'Уменьшить экран',
+          onPressed: () {
+            zoom.value = (zoom.value - AppConstants.zoomStep)
+                .clamp(AppConstants.minPlaneScale, AppConstants.maxPlaneScale);
+          },
+        ),
+        const SizedBox(width: 8),
+        IconButton(
+          icon: const Icon(Icons.center_focus_strong, color: Colors.white),
+          tooltip: 'Центрировать',
+          onPressed: () => gyro.recenter(),
+        ),
+        const SizedBox(width: 8),
+        IconButton(
+          icon: const Icon(Icons.zoom_in, color: Colors.white),
+          tooltip: 'Увеличить экран',
+          onPressed: () {
+            zoom.value = (zoom.value + AppConstants.zoomStep)
+                .clamp(AppConstants.minPlaneScale, AppConstants.maxPlaneScale);
+          },
+        ),
       ],
     );
   }
@@ -114,64 +216,87 @@ class _ProgressAndButtons extends StatelessWidget {
       bloc: cubit,
       builder: (context, state) {
         final status = state.status;
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Text(
-                    format(status.position),
-                    style: const TextStyle(color: Colors.white),
+        return Column(
+          children: [
+            Row(
+              children: [
+                Text(
+                  format(status.position),
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Slider(
+                    value: status.duration.inSeconds > 0
+                        ? status.position.inSeconds
+                            .clamp(0, status.duration.inSeconds)
+                            .toDouble()
+                        : 0,
+                    max: status.duration.inSeconds > 0
+                        ? status.duration.inSeconds.toDouble()
+                        : 1,
+                    onChanged: (v) =>
+                        cubit.seek(Duration(seconds: v.toInt())),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Slider(
-                      value: status.duration.inSeconds > 0
-                          ? status.position.inSeconds
-                              .clamp(0, status.duration.inSeconds)
-                              .toDouble()
-                          : 0,
-                      max: status.duration.inSeconds > 0
-                          ? status.duration.inSeconds.toDouble()
-                          : 1,
-                      onChanged: (v) =>
-                          cubit.seek(Duration(seconds: v.toInt())),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    format(status.duration),
-                    style: const TextStyle(color: Colors.white),
-                  ),
-                ],
-              ),
-              IconButton(
-                icon: Icon(
-                  status.isPlaying ? Icons.pause : Icons.play_arrow,
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  format(status.duration),
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.replay_10),
                   color: Colors.white,
-                  size: 42,
+                  iconSize: 40,
+                  onPressed: () => cubit.seekBy(const Duration(seconds: -10)),
                 ),
-                onPressed: () => cubit.togglePlay(),
+                Container(
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.2),
+                    shape: BoxShape.circle,
+                  ),
+                  child: IconButton(
+                    icon: Icon(
+                      status.isPlaying ? Icons.pause : Icons.play_arrow,
+                      color: Colors.white,
+                    ),
+                    iconSize: 56,
+                    onPressed: () => cubit.togglePlay(),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.forward_10),
+                  color: Colors.white,
+                  iconSize: 40,
+                  onPressed: () => cubit.seekBy(const Duration(seconds: 10)),
+                ),
+              ],
+            ),
+            if (status.decodeWarning != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 4),
+                child: Text(
+                  '⚠ ${status.decodeWarning}',
+                  style: const TextStyle(color: Colors.amber),
+                  textAlign: TextAlign.center,
+                ),
               ),
-              if (status.decodeWarning != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    '⚠ ${status.decodeWarning}',
-                    style: const TextStyle(color: Colors.amber),
-                  ),
+            if (status.error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 4),
+                child: Text(
+                  'Ошибка: ${status.error}',
+                  style: const TextStyle(color: Colors.redAccent),
+                  textAlign: TextAlign.center,
                 ),
-              if (status.error != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    'Ошибка: ${status.error}',
-                    style: const TextStyle(color: Colors.redAccent),
-                  ),
-                ),
-            ],
-          ),
+              ),
+          ],
         );
       },
     );
@@ -189,19 +314,17 @@ class _VolumeRow extends StatelessWidget {
       bloc: cubit,
       builder: (context, state) {
         final volume = state.status.volume;
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(
-            children: [
-              const Icon(Icons.volume_up, color: Colors.white),
-              Expanded(
-                child: Slider(
-                  value: volume,
-                  onChanged: (v) => cubit.setVolume(v),
-                ),
+        return Row(
+          children: [
+            const Icon(Icons.volume_down, color: Colors.white70),
+            Expanded(
+              child: Slider(
+                value: volume,
+                onChanged: (v) => cubit.setVolume(v),
               ),
-            ],
-          ),
+            ),
+            const Icon(Icons.volume_up, color: Colors.white70),
+          ],
         );
       },
     );

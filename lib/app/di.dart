@@ -8,15 +8,21 @@ import '../features/player/domain/repositories/decoder_repository.dart';
 import '../features/player/domain/repositories/player_repository.dart';
 import '../features/recent/data/recent_videos_service.dart';
 
-/// Service locator (DI). The player engine is a singleton reused within a screen
-/// session; it is reset on exit so a new file never reuses a disposed engine.
+/// Service locator (DI).
+/// PlayerRepository is now a FACTORY, not a singleton. This ensures every new
+/// PlayerScreen gets a fresh, undisposed media_kit engine. The previous
+/// singleton caused "nothing happens" bugs because the engine was disposed
+/// on screen exit but the same dead instance was reused next time.
 final sl = GetIt.instance;
 
 void configureDependencies() {
   sl.registerLazySingleton<PlaybackSettings>(() => PlaybackSettings());
-  sl.registerLazySingleton<PlayerRepository>(
+  
+  // FACTORY instead of LazySingleton!
+  sl.registerFactory<PlayerRepository>(
     () => MediaKitPlayerRepository(sl<PlaybackSettings>()),
   );
+  
   sl.registerLazySingleton<DecoderRepository>(() => DecoderCapabilitiesNative());
   sl.registerLazySingleton<NativeVideoPicker>(() => NativeVideoPicker());
   sl.registerLazySingleton<RecentVideosService>(() => RecentVideosService());

@@ -4,7 +4,8 @@ import 'package:flutter/material.dart';
 /// Renders the decoded video frame using the engine's Flutter texture id.
 ///
 /// The same [textureId] is reused for both VR eye-viewports, so a single AV1
-/// decode feeds the whole split-screen output.
+/// decode feeds the whole split-screen output. 
+/// Wrapped in ClipRRect for immersive rounded corners.
 class VideoSurface extends StatelessWidget {
   final ValueListenable<int?> textureId;
 
@@ -16,9 +17,14 @@ class VideoSurface extends StatelessWidget {
       valueListenable: textureId,
       builder: (context, id, _) {
         if (id == null) {
-          return Center(child: CircularProgressIndicator());
+          return const Center(child: CircularProgressIndicator());
         }
-        return Texture(textureId: id);
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(24.0), // Закругление для эффекта погружения
+          child: SizedBox.expand(
+            child: Texture(textureId: id),
+          ),
+        );
       },
     );
   }

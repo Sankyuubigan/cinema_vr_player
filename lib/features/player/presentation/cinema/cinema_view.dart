@@ -1,18 +1,17 @@
 import 'package:flutter/material.dart';
 
-import '../../../../app/di.dart';
-import '../../domain/entities/resolution_mode.dart';
+import '../../../../core/constants/app_constants.dart';
+import '../../../../core/utils/listenables.dart';
 import '../../domain/repositories/player_repository.dart';
-import '../cinema/gyroscope_controller.dart';
 import '../cubit/player_cubit.dart';
-import '../settings/settings_screen.dart';
 import '../widgets/controls_overlay.dart';
 import '../widgets/look_transform.dart';
 import '../widgets/video_surface.dart';
+import 'gyroscope_controller.dart';
 
 /// Immersive single-screen "cinema" view with world-anchored look-around and
-/// touch controls. A button switches to VR (split-screen) mode.
-class CinemaView extends StatelessWidget {
+/// touch controls.
+class CinemaView extends StatefulWidget {
   final PlayerRepository repository;
   final PlayerCubit cubit;
   final GyroscopeController gyro;
@@ -24,51 +23,38 @@ class CinemaView extends StatelessWidget {
     required this.gyro,
   });
 
-  Matrix4 _parallax(Offset look) {
-    return lookAroundTransform(yaw: look.dx, pitch: look.dy);
+  @override
+  State<CinemaView> createState() => _CinemaViewState();
+}
+
+class _CinemaViewState extends State<CinemaView> {
+  final ValueNotifier<double> _zoom = ValueNotifier(AppConstants.defaultPlaneScale);
+
+  @override
+  void dispose() {
+    _zoom.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        ValueListenableBuilder<Offset>(
-          valueListenable: gyro.look,
-          builder: (context, look, _) {
+        ValueListenableBuilder2<Offset, double>(
+          firstListenable: widget.gyro.look,
+          secondListenable: _zoom,
+          builder: (context, look, zoom, _) {
             return Transform(
               alignment: Alignment.center,
-              transform: _parallax(look),
-              child: VideoSurface(repository.textureId),
+              transform: lookAroundTransform(yaw: look.dx, pitch: look.dy, planeScale: zoom),
+              child: VideoSurface(widget.repository.textureId),
             );
           },
         ),
-        ControlsOverlay(cubit),
-        Positioned(
-          top: 16,
-          right: 16,
-          child: FloatingActionButton(
-            heroTag: 'vr-toggle',
-            backgroundColor: Colors.black54,
-            child: const Icon(Icons.visibility, color: Colors.white),
-            onPressed: () {
-              cubit.toggleViewMode();
-            },
-          ),
-        ),
-        Positioned(
-          top: 16,
-          left: 16,
-          child: FloatingActionButton(
-            heroTag: 'settings-toggle',
-            backgroundColor: Colors.black54,
-            child: const Icon(Icons.settings, color: Colors.white),
-            onPressed: () async {
-              await Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const SettingsScreen()),
-              );
-              cubit.setResolution(sl<PlaybackSettings>().mode);
-            },
-          ),
+        ControlsOverlay(
+          cubit: widget.cubit,
+          gyro: widget.gyro,
+          zoom: _zoom,
         ),
       ],
     );

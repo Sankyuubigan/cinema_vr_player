@@ -31,6 +31,7 @@ class App extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'VR Video Player',
+      debugShowCheckedModeBanner: false, // Убрали дебаг-баннер
       theme: ThemeData.dark(),
       home: const FileExplorerScreen(),
       routes: {
