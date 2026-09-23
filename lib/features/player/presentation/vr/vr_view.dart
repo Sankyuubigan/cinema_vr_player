@@ -60,7 +60,7 @@ class _VrViewState extends State<VrView> {
 
     int focusedNow = -1;
     if (lookingDown) {
-      final double halfYaw = AppConstants.maxLookYaw;
+      const double halfYaw = 0.5;
       final double t = ((look.dx + halfYaw) / (2 * halfYaw)).clamp(0.0, 1.0);
       focusedNow = (t * (GazeMenu.targets.length - 1)).round();
     }
@@ -140,12 +140,13 @@ class _VrViewState extends State<VrView> {
       ..translate(0.0, 0.0, -AppConstants.panoramaDepth)
       ..scale(zoom, zoom, 1.0);
 
+    final double menuYOffset = 150.0 / (1.0 + AppConstants.panoramaDepth * AppConstants.perspective * look.dy);
     final menuMatrix = Matrix4.identity()
       ..setEntry(3, 2, AppConstants.perspective)
       ..translate(ipdSign * AppConstants.ipdOffset, 0.0, 0.0)
       ..rotateX(-look.dy)
       ..rotateY(-look.dx)
-      ..translate(0.0, 150.0, -AppConstants.panoramaDepth);
+      ..translate(0.0, menuYOffset, -AppConstants.panoramaDepth);
 
     return Positioned(
       left: isLeft ? 0 : size.width / 2,

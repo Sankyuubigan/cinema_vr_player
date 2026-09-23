@@ -31,9 +31,10 @@ Matrix4 menuTransform({
   double yOffset = 150.0, // Pushed down below the video plane
   double depth = AppConstants.panoramaDepth,
 }) {
+  final double compensatedY = yOffset / (1.0 + depth * perspective * pitch);
   return Matrix4.identity()
     ..setEntry(3, 2, perspective)
     ..rotateX(-pitch)
     ..rotateY(-yaw)
-    ..translate(0.0, yOffset, -depth);
+    ..translate(0.0, compensatedY, -depth);
 }
