@@ -113,6 +113,53 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
     await _loadRecent();
   }
 
+  Future<void> _showRecentContextMenu(
+    BuildContext context,
+    VideoSource source,
+  ) async {
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.play_circle_outline),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      source.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(sheetCtx).textTheme.titleSmall,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.red),
+              title: const Text('Удалить из недавних'),
+              onTap: () => Navigator.pop(sheetCtx, true),
+            ),
+            ListTile(
+              leading: const Icon(Icons.cancel_outlined),
+              title: const Text('Отмена'),
+              onTap: () => Navigator.pop(sheetCtx, false),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed == true) {
+      await _removeRecent(source);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -178,29 +225,21 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
                     itemCount: _recent.length,
                     itemBuilder: (context, i) {
                       final v = _recent[i];
-                      return Dismissible(
+                      return ListTile(
                         key: ValueKey(v.uri),
-                        direction: DismissDirection.endToStart,
-                        background: Container(
-                          alignment: Alignment.centerRight,
-                          padding: const EdgeInsets.only(right: 16),
-                          color: Colors.red,
-                          child: const Icon(Icons.delete, color: Colors.white),
+                        leading: const Icon(Icons.play_circle_outline),
+                        title: Text(
+                          v.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
-                        onDismissed: (_) => _removeRecent(v),
-                        child: ListTile(
-                          leading: const Icon(Icons.play_circle_outline),
-                          title: Text(
-                            v.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(
-                            _formatDate(v.openedAt),
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                          onTap: () => _openRecent(context, v),
+                        subtitle: Text(
+                          _formatDate(v.openedAt),
+                          style: Theme.of(context).textTheme.bodySmall,
                         ),
+                        onTap: () => _openRecent(context, v),
+                        onLongPress: () =>
+                            _showRecentContextMenu(context, v),
                       );
                     },
                   ),
