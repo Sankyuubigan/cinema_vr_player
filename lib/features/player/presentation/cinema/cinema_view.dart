@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/utils/listenables.dart';
 import '../../domain/repositories/player_repository.dart';
 import '../cubit/player_cubit.dart';
+import '../cubit/player_state.dart';
 import '../widgets/controls_overlay.dart';
 import '../widgets/look_transform.dart';
+import '../widgets/player_loading_overlay.dart';
 import '../widgets/video_surface.dart';
 import 'gyroscope_controller.dart';
 
@@ -38,25 +41,55 @@ class _CinemaViewState extends State<CinemaView> {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      children: [
-        ValueListenableBuilder2<Offset, double>(
-          firstListenable: widget.gyro.look,
-          secondListenable: _zoom,
-          builder: (context, look, zoom, _) {
-            return Transform(
-              alignment: Alignment.center,
-              transform: lookAroundTransform(yaw: look.dx, pitch: look.dy, planeScale: zoom),
-              child: VideoSurface(widget.repository.textureId),
-            );
-          },
-        ),
-        ControlsOverlay(
-          cubit: widget.cubit,
-          gyro: widget.gyro,
-          zoom: _zoom,
-        ),
-      ],
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        children: [
+          BlocSelector<PlayerCubit, PlayerState, double>(
+            bloc: widget.cubit,
+            selector: (state) {
+              final w = state.status.width;
+              final h = state.status.height;
+              if (w != null && h != null && w > 0 && h > 0) {
+                return w / h;
+              }
+              return 16 / 9;
+            },
+            builder: (context, aspectRatio) {
+              return ValueListenableBuilder2<Offset, double>(
+                firstListenable: widget.gyro.look,
+                secondListenable: _zoom,
+                child: RepaintBoundary(
+                  child: VideoSurface(
+                    widget.repository.textureId,
+                    aspectRatio: aspectRatio,
+                  ),
+                ),
+                builder: (context, look, zoom, child) {
+                  return Transform(
+                    alignment: Alignment.center,
+                    transform: lookAroundTransform(
+                      yaw: look.dx,
+                      pitch: look.dy,
+                      planeScale: zoom,
+                    ),
+                    child: child,
+                  );
+                },
+              );
+            },
+          ),
+          ControlsOverlay(
+            cubit: widget.cubit,
+            gyro: widget.gyro,
+            zoom: _zoom,
+          ),
+          PlayerLoadingOverlay(
+            cubit: widget.cubit,
+            showBackButton: true,
+          ),
+        ],
+      ),
     );
   }
 }

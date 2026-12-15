@@ -3,13 +3,18 @@ import 'package:flutter/material.dart';
 
 /// Renders the decoded video frame using the engine's Flutter texture id.
 ///
-/// The same [textureId] is reused for both VR eye-viewports, so a single AV1
-/// decode feeds the whole split-screen output. 
-/// Wrapped in ClipRRect for immersive rounded corners.
+/// The same [textureId] is reused for both VR eye-viewports so a single decode
+/// feeds the whole split-screen output. Preserves the video's aspect ratio
+/// without per-frame offscreen rounded-corner clipping.
 class VideoSurface extends StatelessWidget {
   final ValueListenable<int?> textureId;
+  final double aspectRatio;
 
-  const VideoSurface(this.textureId, {super.key});
+  const VideoSurface(
+    this.textureId, {
+    super.key,
+    this.aspectRatio = 16 / 9,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -17,12 +22,15 @@ class VideoSurface extends StatelessWidget {
       valueListenable: textureId,
       builder: (context, id, _) {
         if (id == null) {
-          return const Center(child: CircularProgressIndicator());
+          return const ColoredBox(color: Colors.black);
         }
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(24.0), // Закругление для эффекта погружения
-          child: SizedBox.expand(
-            child: Texture(textureId: id),
+        return ColoredBox(
+          color: Colors.black,
+          child: Center(
+            child: AspectRatio(
+              aspectRatio: aspectRatio > 0 ? aspectRatio : 16 / 9,
+              child: Texture(textureId: id),
+            ),
           ),
         );
       },

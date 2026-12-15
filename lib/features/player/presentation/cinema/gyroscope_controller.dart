@@ -4,17 +4,10 @@ import 'package:flutter/widgets.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/utils/logger.dart';
 
 /// Tracks relative head orientation from the gyroscope to drive the
 /// "screen anchored in space" parallax / VR look-around approach.
-///
-/// The pipeline is intentionally minimal:
-///  1. Integrate raw angular velocity into (yaw, pitch) angles.
-///  2. Apply a deadzone to suppress DC bias and sensor noise.
-///  3. Clamp to reasonable limits.
-///
-/// No calibration window, no EMA — just let the raw signal through so the
-/// user immediately feels the head-tracking response.
 class GyroscopeController {
   final ValueNotifier<Offset> look = ValueNotifier(Offset.zero);
 
@@ -23,11 +16,12 @@ class GyroscopeController {
   DateTime? _lastEmit;
   double _yaw = 0.0;
   double _pitch = 0.0;
+  double _lastEmittedYaw = 0.0;
+  double _lastEmittedPitch = 0.0;
 
-  // ── Deadzone — filters DC bias (~0.1 rad/s) at 50 Hz: ────────────────
-  //   bias contribution = 0.1 * 0.02 = 0.002 < 0.005  → filtered
-  //   real movement (0.3 rad/s):       0.3 * 0.02 = 0.006 > 0.005 → passes
-  static const double _deadzone = 0.005;
+  // Angular-velocity deadzone (rad/s) to suppress sensor bias/drift while still
+  // responding immediately to slow head turns.
+  static const double _velocityDeadzone = 0.04;
 
   /// UI updates are throttled to ~60 Hz.
   static const int _emitIntervalUs = 16000;
@@ -37,7 +31,12 @@ class GyroscopeController {
     _lastEmit = null;
     _subscription = gyroscopeEventStream(
       samplingPeriod: SensorInterval.gameInterval,
-    ).listen(_onEvent);
+    ).listen(
+      _onEvent,
+      onError: (Object e, StackTrace st) {
+        AppLogger.w('Gyroscope stream error: $e');
+      },
+    );
   }
 
   void _onEvent(GyroscopeEvent event) {
@@ -46,14 +45,11 @@ class GyroscopeController {
     if (_last != null) {
       final dt = now.difference(_last!).inMicroseconds / 1e6;
       if (dt > 0 && dt < 0.5) {
-        // Device axes are fixed in portrait; in landscape:
-        //   event.x (portrait +right) → yaw  (head left/right)
-        //   event.y (portrait +up)    → pitch (nod up/down)
-        var dyaw = event.x * dt * AppConstants.gyroGain;
-        var dpitch = event.y * dt * AppConstants.gyroGain;
+        final vx = event.x.abs() < _velocityDeadzone ? 0.0 : event.x;
+        final vy = event.y.abs() < _velocityDeadzone ? 0.0 : event.y;
 
-        if (dyaw.abs() < _deadzone) dyaw = 0;
-        if (dpitch.abs() < _deadzone) dpitch = 0;
+        final dyaw = vx * dt * AppConstants.gyroGain;
+        final dpitch = vy * dt * AppConstants.gyroGain;
 
         _yaw = (_yaw + dyaw).clamp(
           -AppConstants.maxLookYaw,
@@ -70,13 +66,20 @@ class GyroscopeController {
     if (_lastEmit == null ||
         now.difference(_lastEmit!).inMicroseconds >= _emitIntervalUs) {
       _lastEmit = now;
-      look.value = Offset(_yaw, _pitch);
+      if ((_yaw - _lastEmittedYaw).abs() > 1e-4 ||
+          (_pitch - _lastEmittedPitch).abs() > 1e-4) {
+        _lastEmittedYaw = _yaw;
+        _lastEmittedPitch = _pitch;
+        look.value = Offset(_yaw, _pitch);
+      }
     }
   }
 
   void recenter() {
     _yaw = 0.0;
     _pitch = 0.0;
+    _lastEmittedYaw = 0.0;
+    _lastEmittedPitch = 0.0;
     look.value = Offset.zero;
     _last = null;
     _lastEmit = null;
@@ -85,5 +88,6 @@ class GyroscopeController {
   void dispose() {
     _subscription?.cancel();
     _subscription = null;
+    look.dispose();
   }
 }

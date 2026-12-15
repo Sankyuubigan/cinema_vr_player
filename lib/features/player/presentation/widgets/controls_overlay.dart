@@ -81,7 +81,7 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
             left: 0,
             right: 0,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
@@ -89,37 +89,40 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
                   colors: [Colors.black.withOpacity(0.8), Colors.transparent],
                 ),
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    children: [
-                      IconButton(
-                        icon: const Icon(Icons.arrow_back, color: Colors.white),
-                        tooltip: 'Назад',
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton(
-                        icon: const Icon(Icons.settings, color: Colors.white),
-                        tooltip: 'Настройки',
-                        onPressed: () async {
-                          _hideTimer?.cancel();
-                          await Navigator.of(context).push(
-                            MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                          );
-                          widget.cubit.setResolution(sl<PlaybackSettings>().mode);
-                          _scheduleHide();
-                        },
-                      ),
-                    ],
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.visibility, color: Colors.white),
-                    tooltip: 'VR Режим',
-                    onPressed: () => widget.cubit.toggleViewMode(),
-                  ),
-                ],
+              child: SafeArea(
+                bottom: false,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.arrow_back, color: Colors.white),
+                          tooltip: 'Назад',
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.settings, color: Colors.white),
+                          tooltip: 'Настройки',
+                          onPressed: () async {
+                            _hideTimer?.cancel();
+                            await Navigator.of(context).push(
+                              MaterialPageRoute(builder: (_) => const SettingsScreen()),
+                            );
+                            widget.cubit.setResolution(sl<PlaybackSettings>().mode);
+                            _scheduleHide();
+                          },
+                        ),
+                      ],
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.visibility, color: Colors.white),
+                      tooltip: 'VR Режим',
+                      onPressed: () => widget.cubit.toggleViewMode(),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -143,17 +146,24 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
                     ],
                   ),
                 ),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      _ExtraControls(gyro: widget.gyro, zoom: widget.zoom),
-                      const SizedBox(height: 16),
-                      _ProgressAndButtons(cubit: widget.cubit, format: _format),
-                      const SizedBox(height: 16),
-                      _VolumeRow(cubit: widget.cubit),
-                    ],
+                child: SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        _ExtraControls(gyro: widget.gyro, zoom: widget.zoom),
+                        const SizedBox(height: 12),
+                        _ProgressAndButtons(
+                          cubit: widget.cubit,
+                          format: _format,
+                          onInteraction: _scheduleHide,
+                        ),
+                        const SizedBox(height: 12),
+                        _VolumeRow(cubit: widget.cubit),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -204,44 +214,72 @@ class _ExtraControls extends StatelessWidget {
   }
 }
 
-class _ProgressAndButtons extends StatelessWidget {
+class _ProgressAndButtons extends StatefulWidget {
   final PlayerCubit cubit;
   final String Function(Duration) format;
+  final VoidCallback onInteraction;
 
-  const _ProgressAndButtons({required this.cubit, required this.format});
+  const _ProgressAndButtons({
+    required this.cubit,
+    required this.format,
+    required this.onInteraction,
+  });
+
+  @override
+  State<_ProgressAndButtons> createState() => _ProgressAndButtonsState();
+}
+
+class _ProgressAndButtonsState extends State<_ProgressAndButtons> {
+  double? _dragSeconds;
 
   @override
   Widget build(BuildContext context) {
     return BlocBuilder<PlayerCubit, PlayerState>(
-      bloc: cubit,
+      bloc: widget.cubit,
       builder: (context, state) {
         final status = state.status;
+        final maxSec = status.duration.inSeconds > 0
+            ? status.duration.inSeconds.toDouble()
+            : 1.0;
+        final currentSec = (_dragSeconds ??
+                (status.duration.inSeconds > 0
+                    ? status.position.inSeconds
+                        .clamp(0, status.duration.inSeconds)
+                        .toDouble()
+                    : 0.0))
+            .clamp(0.0, maxSec);
+
         return Column(
           children: [
             Row(
               children: [
                 Text(
-                  format(status.position),
+                  widget.format(Duration(seconds: currentSec.round())),
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Slider(
-                    value: status.duration.inSeconds > 0
-                        ? status.position.inSeconds
-                            .clamp(0, status.duration.inSeconds)
-                            .toDouble()
-                        : 0,
-                    max: status.duration.inSeconds > 0
-                        ? status.duration.inSeconds.toDouble()
-                        : 1,
-                    onChanged: (v) =>
-                        cubit.seek(Duration(seconds: v.toInt())),
+                    value: currentSec,
+                    max: maxSec,
+                    onChangeStart: (v) {
+                      widget.onInteraction();
+                      setState(() => _dragSeconds = v);
+                    },
+                    onChanged: (v) {
+                      widget.onInteraction();
+                      setState(() => _dragSeconds = v);
+                    },
+                    onChangeEnd: (v) {
+                      setState(() => _dragSeconds = null);
+                      widget.cubit.seek(Duration(seconds: v.round()));
+                      widget.onInteraction();
+                    },
                   ),
                 ),
                 const SizedBox(width: 12),
                 Text(
-                  format(status.duration),
+                  widget.format(status.duration),
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                 ),
               ],
@@ -254,7 +292,10 @@ class _ProgressAndButtons extends StatelessWidget {
                   icon: const Icon(Icons.replay_10),
                   color: Colors.white,
                   iconSize: 40,
-                  onPressed: () => cubit.seekBy(const Duration(seconds: -10)),
+                  onPressed: () {
+                    widget.onInteraction();
+                    widget.cubit.seekBy(const Duration(seconds: -10));
+                  },
                 ),
                 Container(
                   decoration: BoxDecoration(
@@ -267,14 +308,20 @@ class _ProgressAndButtons extends StatelessWidget {
                       color: Colors.white,
                     ),
                     iconSize: 56,
-                    onPressed: () => cubit.togglePlay(),
+                    onPressed: () {
+                      widget.onInteraction();
+                      widget.cubit.togglePlay();
+                    },
                   ),
                 ),
                 IconButton(
                   icon: const Icon(Icons.forward_10),
                   color: Colors.white,
                   iconSize: 40,
-                  onPressed: () => cubit.seekBy(const Duration(seconds: 10)),
+                  onPressed: () {
+                    widget.onInteraction();
+                    widget.cubit.seekBy(const Duration(seconds: 10));
+                  },
                 ),
               ],
             ),
@@ -284,15 +331,6 @@ class _ProgressAndButtons extends StatelessWidget {
                 child: Text(
                   '⚠ ${status.decodeWarning}',
                   style: const TextStyle(color: Colors.amber),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            if (status.error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 8, bottom: 4),
-                child: Text(
-                  'Ошибка: ${status.error}',
-                  style: const TextStyle(color: Colors.redAccent),
                   textAlign: TextAlign.center,
                 ),
               ),

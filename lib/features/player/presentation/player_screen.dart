@@ -37,12 +37,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _cubit = PlayerCubit(_repository, widget.filePath);
     _gyro = GyroscopeController();
     _gyro.start();
+    sl<NativeVideoPicker>().setKeepScreenOn(true);
     _cubit.load();
   }
 
-  /// Stop playback and free the engine. Because we use a factory now,
-  /// we just dispose the instance and let GC clean it up. No need to reset
-  /// singletons.
+  /// Stop playback, free the engine, and only then close this screen's file
+  /// descriptor and release keep-screen-on.
   Future<void> _releasePlayer() async {
     if (_released) return;
     _released = true;
@@ -57,9 +57,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
       AppLogger.e('dispose on exit failed: $e\n$st');
     }
     try {
-      await sl<NativeVideoPicker>().releaseLast();
+      await sl<NativeVideoPicker>().releasePath(widget.filePath);
     } catch (e, st) {
       AppLogger.e('release video fd on exit failed: $e\n$st');
+    }
+    try {
+      await sl<NativeVideoPicker>().setKeepScreenOn(false);
+    } catch (e, st) {
+      AppLogger.e('clear keepScreenOn failed: $e\n$st');
     }
   }
 
@@ -74,6 +79,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Colors.black,
       body: BlocBuilder<PlayerCubit, PlayerState>(
         bloc: _cubit,
         builder: (context, state) {
