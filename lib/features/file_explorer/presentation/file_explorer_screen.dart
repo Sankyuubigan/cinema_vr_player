@@ -21,6 +21,8 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
   final _recentService = sl<RecentVideosService>();
   List<VideoSource> _recent = [];
   bool _loadingRecent = true;
+  bool _opening = false;
+  String _openingMessage = '';
 
   @override
   void initState() {
@@ -34,7 +36,12 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
   }
 
   Future<void> _pick(BuildContext context) async {
+    if (_opening) return;
     final picker = sl<NativeVideoPicker>();
+    setState(() {
+      _opening = true;
+      _openingMessage = 'Выбор видео…';
+    });
     try {
       final source = await picker.pick();
       if (!context.mounted) return;
@@ -44,6 +51,7 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
         );
         return;
       }
+      setState(() => _openingMessage = 'Подготовка «${source.name}»…');
       await _recentService.add(source);
       if (!context.mounted) return;
       Navigator.push(
@@ -59,27 +67,45 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
           SnackBar(content: Text('Ошибка выбора файла: $e')),
         );
       }
+    } finally {
+      if (mounted) setState(() => _opening = false);
     }
   }
 
   Future<void> _openRecent(BuildContext context, VideoSource source) async {
+    if (_opening) return;
     final picker = sl<NativeVideoPicker>();
-    final fdUrl = await picker.openFromUri(source.uri);
-    if (!context.mounted) return;
-    if (fdUrl == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Не удалось открыть файл. Возможно, доступ истёк.')),
-      );
-      await _recentService.remove(source.uri);
-      await _loadRecent();
-      return;
+    setState(() {
+      _opening = true;
+      _openingMessage = 'Открытие «${source.name}»…';
+    });
+    try {
+      final fdUrl = await picker.openFromUri(source.uri);
+      if (!context.mounted) return;
+      if (fdUrl == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Не удалось открыть файл. Возможно, доступ истёк.')),
+        );
+        await _recentService.remove(source.uri);
+        await _loadRecent();
+        return;
+      }
+      await _recentService.add(source.copyWith(path: fdUrl));
+      if (!context.mounted) return;
+      Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => PlayerScreen(filePath: fdUrl)),
+      ).then((_) => _loadRecent());
+    } catch (e, st) {
+      AppLogger.e('Open recent failed: $e\n$st');
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка открытия файла: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _opening = false);
     }
-    await _recentService.add(source.copyWith(path: fdUrl));
-    if (!context.mounted) return;
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => PlayerScreen(filePath: fdUrl)),
-    ).then((_) => _loadRecent());
   }
 
   Future<void> _removeRecent(VideoSource source) async {
@@ -116,68 +142,93 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
           ),
         ],
       ),
-      body: Column(
+      body: Stack(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                icon: const Icon(Icons.folder_open),
-                label: const Text('Выбрать видео'),
-                onPressed: () => _pick(context),
+          Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    icon: const Icon(Icons.folder_open),
+                    label: const Text('Выбрать видео'),
+                    onPressed: _opening ? null : () => _pick(context),
+                  ),
+                ),
               ),
-            ),
+              if (_loadingRecent)
+                const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: CircularProgressIndicator(),
+                )
+              else if (_recent.isNotEmpty) ...[
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Последние',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: _recent.length,
+                    itemBuilder: (context, i) {
+                      final v = _recent[i];
+                      return Dismissible(
+                        key: ValueKey(v.uri),
+                        direction: DismissDirection.endToStart,
+                        background: Container(
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.only(right: 16),
+                          color: Colors.red,
+                          child: const Icon(Icons.delete, color: Colors.white),
+                        ),
+                        onDismissed: (_) => _removeRecent(v),
+                        child: ListTile(
+                          leading: const Icon(Icons.play_circle_outline),
+                          title: Text(
+                            v.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            _formatDate(v.openedAt),
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          onTap: () => _openRecent(context, v),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ],
           ),
-          if (_loadingRecent)
-            const Padding(
-              padding: EdgeInsets.all(24),
-              child: CircularProgressIndicator(),
-            )
-          else if (_recent.isNotEmpty) ...[
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Последние',
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          if (_opening)
+            ColoredBox(
+              color: Colors.black54,
+              child: Center(
+                child: Card(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 16),
+                        Text(_openingMessage, textAlign: TextAlign.center),
+                        const SizedBox(height: 12),
+                        const SizedBox(width: 180, child: LinearProgressIndicator()),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
-            Expanded(
-              child: ListView.builder(
-                itemCount: _recent.length,
-                itemBuilder: (context, i) {
-                  final v = _recent[i];
-                  return Dismissible(
-                    key: ValueKey(v.uri),
-                    direction: DismissDirection.endToStart,
-                    background: Container(
-                      alignment: Alignment.centerRight,
-                      padding: const EdgeInsets.only(right: 16),
-                      color: Colors.red,
-                      child: const Icon(Icons.delete, color: Colors.white),
-                    ),
-                    onDismissed: (_) => _removeRecent(v),
-                    child: ListTile(
-                      leading: const Icon(Icons.play_circle_outline),
-                      title: Text(
-                        v.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        _formatDate(v.openedAt),
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      onTap: () => _openRecent(context, v),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
         ],
       ),
     );

@@ -1,9 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/utils/logger.dart';
 
-/// In-app "Logs" tab (global_ai_docs §2.5). Shows the live log stream and
-/// surfaces every warning/error to the user instead of swallowing it.
+/// In-app "Logs" tab (global_ai_docs §2.5). Shows the session log history and
+/// live stream so warnings/errors are never hidden.
 class LogsScreen extends StatelessWidget {
   const LogsScreen({super.key});
 
@@ -22,18 +24,31 @@ class _LogList extends StatefulWidget {
 }
 
 class _LogListState extends State<_LogList> {
-  final List<LogEntry> _entries = [];
+  late final List<LogEntry> _entries;
+  StreamSubscription<LogEntry>? _sub;
 
   @override
   void initState() {
     super.initState();
-    LogService.stream.listen((e) {
+    _entries = List.of(LogService.history);
+    _sub = LogService.stream.listen((e) {
       if (mounted) setState(() => _entries.add(e));
     });
   }
 
   @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (_entries.isEmpty) {
+      return const Center(
+        child: Text('Логов пока нет', style: TextStyle(color: Colors.white54)),
+      );
+    }
     return ListView.builder(
       itemCount: _entries.length,
       itemBuilder: (context, index) {

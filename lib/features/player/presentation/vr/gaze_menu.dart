@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -8,83 +9,190 @@ import 'gaze_target.dart';
 class GazeState {
   final int focusedIndex;
   final double progress;
-  final bool seekActive;
-  final double seekFraction;
 
-  const GazeState(this.focusedIndex, this.progress, this.seekActive, this.seekFraction);
+  const GazeState(this.focusedIndex, this.progress);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is GazeState &&
+          focusedIndex == other.focusedIndex &&
+          (progress - other.progress).abs() < 0.005;
+
+  @override
+  int get hashCode => Object.hash(focusedIndex, (progress * 200).round());
 }
 
-/// VR HUD bar that exists inside the 3D virtual space (placed below the video).
-/// Made stateless to allow safe duplication across both eyes in VR split-screen.
+/// VR HUD console placed below the video in 3D space.
+/// Deterministic button coordinates are shared with [VrView]'s projection
+/// hit-tester so the center reticle aligns pixel-for-pixel with each button.
 class GazeMenu extends StatelessWidget {
   final PlayerCubit cubit;
-  final GazeState gaze;
+  final ValueListenable<GazeState> gazeListenable;
+  final double width;
+  final double height;
 
   const GazeMenu({
     super.key,
     required this.cubit,
-    required this.gaze,
+    required this.gazeListenable,
+    required this.width,
+    required this.height,
   });
 
+  static const int row1Count = 5;
+  static const int row2Count = 4;
+
   static const List<GazeTarget> targets = [
-    GazeTarget(action: GazeAction.zoomOut, icon: Icons.zoom_out, label: 'Zoom−'),
-    GazeTarget(action: GazeAction.volumeDown, icon: Icons.volume_down, label: 'Vol−'),
-    GazeTarget(action: GazeAction.playPause, icon: Icons.play_arrow, label: 'Play'),
-    GazeTarget(action: GazeAction.volumeUp, icon: Icons.volume_up, label: 'Vol+'),
-    GazeTarget(action: GazeAction.zoomIn, icon: Icons.zoom_in, label: 'Zoom+'),
-    GazeTarget(action: GazeAction.recenter, icon: Icons.center_focus_strong, label: 'Center'),
-    GazeTarget(action: GazeAction.exit, icon: Icons.exit_to_app, label: 'Touch'),
+    // Row 1 (5 buttons)
+    GazeTarget(action: GazeAction.seekBackward, icon: Icons.replay_10, label: '−10с'),
+    GazeTarget(action: GazeAction.playPause, icon: Icons.play_arrow, label: 'Пауза/Пуск'),
+    GazeTarget(action: GazeAction.seekForward, icon: Icons.forward_10, label: '+10с'),
+    GazeTarget(action: GazeAction.volumeDown, icon: Icons.volume_down, label: 'Тише'),
+    GazeTarget(action: GazeAction.volumeUp, icon: Icons.volume_up, label: 'Громче'),
+    // Row 2 (4 buttons)
+    GazeTarget(action: GazeAction.zoomOut, icon: Icons.zoom_out, label: 'Меньше'),
+    GazeTarget(action: GazeAction.recenter, icon: Icons.center_focus_strong, label: 'Центр'),
+    GazeTarget(action: GazeAction.zoomIn, icon: Icons.zoom_in, label: 'Больше'),
+    GazeTarget(action: GazeAction.exit, icon: Icons.exit_to_app, label: 'Обычный режим'),
   ];
+
+  /// Returns the center offset of button [index] relative to the center of the
+  /// menu box ([width] x [height]).
+  static Offset buttonLocalCenter(int index, double width, double height) {
+    const double hPad = 16.0;
+    final double usableW = (width - hPad * 2).clamp(100.0, width);
+    if (index < row1Count) {
+      final double slotW = usableW / row1Count;
+      final double x = -usableW / 2 + slotW * (index + 0.5);
+      final double y = -height * 0.05;
+      return Offset(x, y);
+    } else {
+      final int col = index - row1Count;
+      final double slotW = usableW / row2Count;
+      final double x = -usableW / 2 + slotW * (col + 0.5);
+      final double y = height * 0.30;
+      return Offset(x, y);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return BlocBuilder<PlayerCubit, PlayerState>(
-      bloc: cubit,
-      builder: (context, state) {
-        return Container(
-          width: 800,
-          height: 160,
-          decoration: BoxDecoration(
-            color: Colors.black.withOpacity(0.85),
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: Colors.white24, width: 1),
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                child: Column(
-                  children: [
-                    LinearProgressIndicator(
-                      value: gaze.seekActive ? gaze.seekFraction : _playFraction(state),
-                      color: gaze.seekActive ? Colors.amber : Colors.white70,
-                      backgroundColor: Colors.white24,
-                      minHeight: 4,
+    final double btnSize = (height * 0.29).clamp(34.0, 50.0);
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: Colors.black.withOpacity(0.88),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white24, width: 1.5),
+      ),
+      child: ValueListenableBuilder<GazeState>(
+        valueListenable: gazeListenable,
+        builder: (context, gaze, _) {
+          return BlocBuilder<PlayerCubit, PlayerState>(
+            bloc: cubit,
+            builder: (context, state) {
+              final focusedLabel =
+                  gaze.focusedIndex >= 0 && gaze.focusedIndex < targets.length
+                      ? ' • ${targets[gaze.focusedIndex].label}'
+                      : '';
+              return Stack(
+                children: [
+                  Positioned(
+                    left: 18,
+                    right: 18,
+                    top: 8,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        LinearProgressIndicator(
+                          value: _playFraction(state),
+                          color: Colors.amber,
+                          backgroundColor: Colors.white24,
+                          minHeight: 4,
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          '${_timeText(state)}$focusedLabel',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      gaze.seekActive ? 'Scrub: ${(gaze.seekFraction * 100).toInt()}%' : _timeText(state),
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  for (int i = 0; i < targets.length; i++)
+                    _positionedButton(
+                      i,
+                      targets[i],
+                      state,
+                      gaze,
+                      btnSize,
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              SizedBox(
-                height: 64,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    for (int i = 0; i < targets.length; i++)
-                      _targetWidget(targets[i], i == gaze.focusedIndex),
-                  ],
-                ),
-              ),
-            ],
+                ],
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _positionedButton(
+    int index,
+    GazeTarget target,
+    PlayerState state,
+    GazeState gaze,
+    double btnSize,
+  ) {
+    final center = buttonLocalCenter(index, width, height);
+    final left = width / 2 + center.dx - btnSize / 2;
+    final top = height / 2 + center.dy - btnSize / 2;
+    final focused = index == gaze.focusedIndex;
+    final icon = target.action == GazeAction.playPause
+        ? (state.status.isPlaying ? Icons.pause : Icons.play_arrow)
+        : target.icon;
+
+    return Positioned(
+      left: left,
+      top: top,
+      width: btnSize,
+      height: btnSize,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          SizedBox.expand(
+            child: CircularProgressIndicator(
+              value: focused ? gaze.progress : 0,
+              color: Colors.amber,
+              backgroundColor: Colors.white12,
+              strokeWidth: 3.5,
+            ),
           ),
-        );
-      },
+          Container(
+            width: btnSize - 10,
+            height: btnSize - 10,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: focused ? Colors.amber.withOpacity(0.85) : Colors.white10,
+              border: Border.all(
+                color: focused ? Colors.amberAccent : Colors.white30,
+                width: 1,
+              ),
+            ),
+            child: Icon(
+              icon,
+              color: focused ? Colors.black : Colors.white,
+              size: btnSize * 0.48,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -102,34 +210,6 @@ class GazeMenu extends StatelessWidget {
   double _playFraction(PlayerState state) {
     final s = state.status;
     if (s.duration.inSeconds <= 0) return 0;
-    return s.position.inSeconds / s.duration.inSeconds;
-  }
-
-  Widget _targetWidget(GazeTarget t, bool focused) {
-    const double btnSize = 56;
-    return SizedBox(
-      width: btnSize,
-      height: btnSize,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          CircularProgressIndicator(
-            value: focused ? gaze.progress : 0,
-            color: Colors.amber,
-            backgroundColor: Colors.white24,
-            strokeWidth: 4,
-          ),
-          Container(
-            width: btnSize - 12,
-            height: btnSize - 12,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: focused ? Colors.amber.withOpacity(0.8) : Colors.black54,
-            ),
-            child: Icon(t.icon, color: Colors.white, size: 24),
-          ),
-        ],
-      ),
-    );
+    return (s.position.inSeconds / s.duration.inSeconds).clamp(0.0, 1.0);
   }
 }

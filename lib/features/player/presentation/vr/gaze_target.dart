@@ -2,13 +2,15 @@ import 'package:flutter/material.dart';
 
 /// Logical action triggered by a gaze target.
 enum GazeAction {
+  seekBackward,
   playPause,
-  volumeUp,
+  seekForward,
   volumeDown,
-  exit,
+  volumeUp,
+  zoomOut,
   recenter,
   zoomIn,
-  zoomOut,
+  exit,
 }
 
 /// A gaze-selectable target in the VR HUD bar.
