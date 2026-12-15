@@ -14,10 +14,13 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import androidx.core.content.FileProvider
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -82,6 +85,22 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 if (call.method == "getScreenMetrics") {
                     result.success(getScreenMetrics())
+                } else {
+                    result.notImplemented()
+                }
+            }
+
+        // System installer for downloaded update APKs (see ApkInstaller in Dart):
+        // FileProvider content:// URI + ACTION_VIEW package-archive.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, INSTALLER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "installApk") {
+                    val path = call.argument<String>("path")
+                    if (path == null) {
+                        result.error("NO_PATH", "path is null", null)
+                    } else {
+                        installApk(path, result)
+                    }
                 } else {
                     result.notImplemented()
                 }
@@ -211,6 +230,49 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    /// Hand a downloaded APK to the system installer. On API 26+ package
+    /// installs need the per-app grant; if it is missing, open the grant
+    /// settings screen and fail honestly (the caller shows the error).
+    private fun installApk(path: String, result: MethodChannel.Result) {
+        try {
+            val file = File(path)
+            if (!file.exists()) {
+                result.error("NO_FILE", "APK not found: $path", null)
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !packageManager.canRequestPackageInstalls()
+            ) {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName"),
+                )
+                startActivity(settingsIntent)
+                result.error(
+                    "INSTALL_PERMISSION",
+                    "Разрешите установку из неизвестных источников "
+                        + "для этого приложения",
+                    null,
+                )
+                return
+            }
+            val uri = FileProvider.getUriForFile(
+                this, "$packageName.fileprovider", file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    uri, "application/vnd.android.package-archive"
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+            result.success(null)
+        } catch (e: Exception) {
+            result.error("INSTALL_FAILED", e.message, null)
+        }
+    }
+
     private fun getScreenMetrics(): Map<String, Any> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = windowManager.currentWindowMetrics.bounds
@@ -239,6 +301,7 @@ class MainActivity : FlutterActivity() {
         private const val DECODERS_CHANNEL = "com.vrplayer/decoders"
         private const val PICKER_CHANNEL = "com.vrplayer/videopicker"
         private const val DISPLAY_CHANNEL = "com.vrplayer/display"
+        private const val INSTALLER_CHANNEL = "com.vrplayer/installer"
         private const val PICK_REQUEST_CODE = 7351
     }
 }

@@ -1,0 +1,11 @@
+{
+  "version": "1.0.0",
+  "notes": "Базовая версия: обновления с GitHub по кнопке (plugin-about-updates, latest.json → GitHub Releases).",
+  "pub_date": "2026-12-15T00:00:00Z",
+  "platforms": {
+    "android-aarch64": {
+      "signature": "",
+      "url": "https://github.com/Sankyuubigan/cinema_vr_player/releases/download/v1.0.0/vr_video_player_1.0.0.apk"
+    }
+  }
+}

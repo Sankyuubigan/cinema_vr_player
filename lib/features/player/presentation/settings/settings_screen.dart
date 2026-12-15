@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../app/di.dart';
+import '../../../updates/presentation/update_settings_tile.dart';
 import '../../../vr_calibration/domain/entities/vr_calibration_settings.dart';
 import '../../../vr_calibration/presentation/cubit/vr_calibration_cubit.dart';
 import '../../../vr_calibration/presentation/screens/viewer_settings_screen.dart';
@@ -70,6 +71,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               );
             },
           ),
+          const Divider(),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Text(
+              'Обновления приложения',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
+          ),
+          const UpdateCheckTile(),
           const Divider(),
           const Padding(
             padding: EdgeInsets.all(16),

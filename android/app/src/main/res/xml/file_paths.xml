@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- APK updates are downloaded into the app cache (see ApkInstaller) and
+         served to the system installer via FileProvider content:// URIs. -->
+    <cache-path name="apk_updates" path="apk_update/" />
+</paths>
