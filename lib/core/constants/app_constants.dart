@@ -2,9 +2,13 @@ class AppConstants {
   // Gaze dwell time before an action fires (milliseconds).
   static const int gazeDwellMs = 1500;
 
+  // Delay (seconds) after triggering the VR "Центр" gaze button so the user
+  // can turn their head to the desired forward direction.
+  static const int vrRecenterDelaySeconds = 3;
+
   // Maximum head-look offset (radians) before the view is clamped.
   static const double maxLookYaw = 0.85;
-  static const double maxLookPitch = 0.72;
+  static const double maxLookPitch = 1.05;
 
   // Gain applied to integrated gyroscope angular velocity.
   static const double gyroGain = 1.0;

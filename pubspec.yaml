@@ -1,7 +1,7 @@
 name: vr_video_player
 description: Immersive VR cinema video player with AV1 support for Android 9+.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.0+2002
 
 environment:
   sdk: ^3.5.0

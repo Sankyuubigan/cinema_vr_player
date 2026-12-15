@@ -23,7 +23,7 @@ class _VrGeometry {
   final double worldVideoY;
   final double worldMenuW;
   final double worldMenuH;
-  final double worldMenuY;
+  final double worldGap;
 
   const _VrGeometry({
     required this.viewportSize,
@@ -32,8 +32,12 @@ class _VrGeometry {
     required this.worldVideoY,
     required this.worldMenuW,
     required this.worldMenuH,
-    required this.worldMenuY,
+    required this.worldGap,
   });
+
+  /// Keeps the control console anchored right below the zoomed video's bottom edge.
+  double menuWorldY(double zoom) =>
+      worldVideoY + (worldVideoH * zoom) / 2 + worldGap + worldMenuH / 2;
 
   factory _VrGeometry.compute(Size size, double aspectRatio) {
     final eyeW = size.width / 2;
@@ -54,12 +58,10 @@ class _VrGeometry {
       screenVideoW = screenVideoH * ar;
     }
 
-    final screenVideoY = -eyeH * 0.11;
+    final screenVideoY = -eyeH * 0.12;
     final screenMenuW = math.min(eyeW * 0.90, 360.0);
-    final screenMenuH = (eyeH * 0.30).clamp(98.0, 122.0);
-    final screenGap = (eyeH * 0.03).clamp(10.0, 18.0);
-    final screenMenuY =
-        (screenVideoY + screenVideoH / 2) + screenGap + screenMenuH / 2;
+    final screenMenuH = (eyeH * 0.30).clamp(96.0, 120.0);
+    final screenGap = (eyeH * 0.035).clamp(10.0, 18.0);
 
     return _VrGeometry(
       viewportSize: size,
@@ -68,7 +70,7 @@ class _VrGeometry {
       worldVideoY: screenVideoY * w0,
       worldMenuW: screenMenuW * w0,
       worldMenuH: screenMenuH * w0,
-      worldMenuY: screenMenuY * w0,
+      worldGap: screenGap * w0,
     );
   }
 }
@@ -94,7 +96,9 @@ class _VrViewState extends State<VrView> {
   final ValueNotifier<double> _zoom = ValueNotifier(AppConstants.vrDefaultZoom);
   final ValueNotifier<GazeState> _gazeState =
       ValueNotifier(const GazeState(-1, 0.0));
+  final ValueNotifier<int?> _recenterSecondsLeft = ValueNotifier<int?>(null);
   late final Timer _timer;
+  Timer? _recenterTimer;
 
   _VrGeometry? _geometry;
   int _focused = -1;
@@ -109,6 +113,52 @@ class _VrViewState extends State<VrView> {
     _timer = Timer.periodic(const Duration(milliseconds: 50), _tick);
   }
 
+  void _cancelRecenterCountdown() {
+    _recenterTimer?.cancel();
+    _recenterTimer = null;
+    if (_recenterSecondsLeft.value != null) {
+      _recenterSecondsLeft.value = null;
+    }
+  }
+
+  void _recenterNow() {
+    _cancelRecenterCountdown();
+    _focused = -1;
+    _locked = -1;
+    _focusStart = null;
+    _progress = 0.0;
+    _gazeState.value = const GazeState(-1, 0.0);
+    widget.gyro.recenter();
+  }
+
+  void _startRecenterCountdown() {
+    if (_recenterTimer != null) return;
+    _recenterSecondsLeft.value = AppConstants.vrRecenterDelaySeconds;
+    _recenterTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final next = (_recenterSecondsLeft.value ?? 1) - 1;
+      if (next <= 0) {
+        _recenterNow();
+      } else {
+        _recenterSecondsLeft.value = next;
+      }
+    });
+  }
+
+  bool _isReticleOnVideo(_VrGeometry geo, Offset look, double zoom) {
+    final cosYaw = math.cos(look.dx);
+    if (cosYaw.abs() < 1e-4) return false;
+    final hitX = -AppConstants.panoramaDepth * math.tan(look.dx);
+    final hitY =
+        AppConstants.panoramaDepth * math.tan(look.dy) / cosYaw -
+            geo.worldVideoY;
+    return hitX.abs() <= (geo.worldVideoW * zoom) / 2 &&
+        hitY.abs() <= (geo.worldVideoH * zoom) / 2;
+  }
+
   void _tick(Timer _) {
     final geo = _geometry;
     if (!mounted || geo == null) return;
@@ -117,7 +167,7 @@ class _VrViewState extends State<VrView> {
     final cyclopeanMenuMatrix = worldPlaneTransform(
       yaw: look.dx,
       pitch: look.dy,
-      yOffset: geo.worldMenuY,
+      yOffset: geo.menuWorldY(_zoom.value),
     );
 
     // Hit-test each button by projecting its exact 3D local center onto the
@@ -190,8 +240,9 @@ class _VrViewState extends State<VrView> {
         _zoom.value = (_zoom.value - AppConstants.vrZoomStep)
             .clamp(AppConstants.vrMinZoom, AppConstants.vrMaxZoom);
       case GazeAction.recenter:
-        widget.gyro.recenter();
+        _startRecenterCountdown();
       case GazeAction.exit:
+        _cancelRecenterCountdown();
         cubit.toggleViewMode();
     }
   }
@@ -199,8 +250,10 @@ class _VrViewState extends State<VrView> {
   @override
   void dispose() {
     _timer.cancel();
+    _recenterTimer?.cancel();
     _zoom.dispose();
     _gazeState.dispose();
+    _recenterSecondsLeft.dispose();
     super.dispose();
   }
 
@@ -272,16 +325,17 @@ class _VrViewState extends State<VrView> {
                 maxWidth: double.infinity,
                 minHeight: 0,
                 maxHeight: double.infinity,
-                child: ValueListenableBuilder<Offset>(
-                  valueListenable: widget.gyro.look,
+                child: ValueListenableBuilder2<Offset, double>(
+                  firstListenable: widget.gyro.look,
+                  secondListenable: _zoom,
                   child: menuChild,
-                  builder: (context, look, child) {
+                  builder: (context, look, zoom, child) {
                     return Transform(
                       alignment: Alignment.center,
                       transform: worldPlaneTransform(
                         yaw: look.dx,
                         pitch: look.dy,
-                        yOffset: geo.worldMenuY,
+                        yOffset: geo.menuWorldY(zoom),
                         ipdShift: ipdShift,
                       ),
                       child: child,
@@ -290,15 +344,75 @@ class _VrViewState extends State<VrView> {
                 ),
               ),
             ),
-            // 3. Center gaze reticle.
+            // 3. Center gaze reticle (hidden while looking inside the video area).
             Center(
-              child: ValueListenableBuilder<GazeState>(
-                valueListenable: _gazeState,
-                builder: (context, gaze, _) =>
-                    _Reticle(active: gaze.focusedIndex >= 0),
+              child: ValueListenableBuilder2<Offset, double>(
+                firstListenable: widget.gyro.look,
+                secondListenable: _zoom,
+                builder: (context, look, zoom, _) {
+                  final onVideo = _isReticleOnVideo(geo, look, zoom);
+                  return ValueListenableBuilder<GazeState>(
+                    valueListenable: _gazeState,
+                    builder: (context, gaze, _) {
+                      final visible = !onVideo || gaze.focusedIndex >= 0;
+                      return AnimatedOpacity(
+                        opacity: visible ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 120),
+                        child: _Reticle(active: gaze.focusedIndex >= 0),
+                      );
+                    },
+                  );
+                },
               ),
             ),
-            // 4. Honest opening/buffering/error indicator per eye.
+            // 4. Delayed recenter countdown so the user can aim their head.
+            Center(
+              child: ValueListenableBuilder<int?>(
+                valueListenable: _recenterSecondsLeft,
+                builder: (context, secondsLeft, _) {
+                  if (secondsLeft == null) return const SizedBox.shrink();
+                  return IgnorePointer(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacity(0.82),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: Colors.amberAccent,
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: const BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: Colors.amberAccent,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Центровка: $secondsLeft',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            // 5. Honest opening/buffering/error indicator per eye.
             PlayerLoadingOverlay(
               cubit: widget.cubit,
               compact: true,
@@ -314,7 +428,11 @@ class _VrViewState extends State<VrView> {
     final size = MediaQuery.sizeOf(context);
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
-      onDoubleTap: () => widget.cubit.toggleViewMode(),
+      onTap: _recenterNow,
+      onLongPress: () {
+        _cancelRecenterCountdown();
+        widget.cubit.toggleViewMode();
+      },
       child: ColoredBox(
         color: Colors.black,
         child: BlocSelector<PlayerCubit, PlayerState, double>(
