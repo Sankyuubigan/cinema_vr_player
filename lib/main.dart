@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 import 'core/utils/logger.dart';
 import 'features/file_explorer/presentation/file_explorer_screen.dart';
 import 'features/logs/presentation/logs_screen.dart';
+import 'features/vr_calibration/presentation/cubit/vr_calibration_cubit.dart';
 import 'app/di.dart';
 
 void main() async {
@@ -13,6 +14,7 @@ void main() async {
   MediaKit.ensureInitialized();
   await AppLogger.init();
   configureDependencies();
+  await sl<VrCalibrationCubit>().init();
 
   // Immersive fullscreen, landscape (VR headset / cinema).
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);

@@ -7,6 +7,9 @@ import '../features/player/domain/entities/resolution_mode.dart';
 import '../features/player/domain/repositories/decoder_repository.dart';
 import '../features/player/domain/repositories/player_repository.dart';
 import '../features/recent/data/recent_videos_service.dart';
+import '../features/vr_calibration/data/repositories/vr_calibration_repository_impl.dart';
+import '../features/vr_calibration/domain/repositories/vr_calibration_repository.dart';
+import '../features/vr_calibration/presentation/cubit/vr_calibration_cubit.dart';
 
 /// Service locator (DI).
 /// PlayerRepository is now a FACTORY, not a singleton. This ensures every new
@@ -17,13 +20,19 @@ final sl = GetIt.instance;
 
 void configureDependencies() {
   sl.registerLazySingleton<PlaybackSettings>(() => PlaybackSettings());
-  
+
   // FACTORY instead of LazySingleton!
   sl.registerFactory<PlayerRepository>(
     () => MediaKitPlayerRepository(sl<PlaybackSettings>()),
   );
-  
+
   sl.registerLazySingleton<DecoderRepository>(() => DecoderCapabilitiesNative());
   sl.registerLazySingleton<NativeVideoPicker>(() => NativeVideoPicker());
   sl.registerLazySingleton<RecentVideosService>(() => RecentVideosService());
+  sl.registerLazySingleton<VrCalibrationRepository>(
+    () => VrCalibrationRepositoryImpl(),
+  );
+  sl.registerLazySingleton<VrCalibrationCubit>(
+    () => VrCalibrationCubit(sl<VrCalibrationRepository>()),
+  );
 }

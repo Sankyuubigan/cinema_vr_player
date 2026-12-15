@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -73,6 +74,16 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     else -> result.notImplemented()
+                }
+            }
+
+        // Physical display metrics for millimeter-accurate VR optics calibration.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DISPLAY_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "getScreenMetrics") {
+                    result.success(getScreenMetrics())
+                } else {
+                    result.notImplemented()
                 }
             }
     }
@@ -200,9 +211,34 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    private fun getScreenMetrics(): Map<String, Any> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            val resDm = resources.displayMetrics
+            return mapOf(
+                "widthPx" to bounds.width(),
+                "heightPx" to bounds.height(),
+                "xdpi" to resDm.xdpi.toDouble(),
+                "ydpi" to resDm.ydpi.toDouble(),
+                "density" to resDm.density.toDouble(),
+            )
+        }
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(dm)
+        return mapOf(
+            "widthPx" to dm.widthPixels,
+            "heightPx" to dm.heightPixels,
+            "xdpi" to dm.xdpi.toDouble(),
+            "ydpi" to dm.ydpi.toDouble(),
+            "density" to dm.density.toDouble(),
+        )
+    }
+
     companion object {
         private const val DECODERS_CHANNEL = "com.vrplayer/decoders"
         private const val PICKER_CHANNEL = "com.vrplayer/videopicker"
+        private const val DISPLAY_CHANNEL = "com.vrplayer/display"
         private const val PICK_REQUEST_CODE = 7351
     }
 }

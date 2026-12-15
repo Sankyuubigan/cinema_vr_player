@@ -4,8 +4,12 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../../app/di.dart';
 import '../../../../core/constants/app_constants.dart';
 import '../../../../core/utils/listenables.dart';
+import '../../../vr_calibration/domain/entities/vr_calibration_settings.dart';
+import '../../../vr_calibration/domain/entities/vr_viewer_profile.dart';
+import '../../../vr_calibration/presentation/cubit/vr_calibration_cubit.dart';
 import '../../domain/repositories/player_repository.dart';
 import '../cinema/gyroscope_controller.dart';
 import '../cubit/player_cubit.dart';
@@ -15,65 +19,6 @@ import '../widgets/player_loading_overlay.dart';
 import '../widgets/video_surface.dart';
 import 'gaze_menu.dart';
 import 'gaze_target.dart';
-
-class _VrGeometry {
-  final Size viewportSize;
-  final double worldVideoW;
-  final double worldVideoH;
-  final double worldVideoY;
-  final double worldMenuW;
-  final double worldMenuH;
-  final double worldGap;
-
-  const _VrGeometry({
-    required this.viewportSize,
-    required this.worldVideoW,
-    required this.worldVideoH,
-    required this.worldVideoY,
-    required this.worldMenuW,
-    required this.worldMenuH,
-    required this.worldGap,
-  });
-
-  /// Keeps the control console anchored right below the zoomed video's bottom edge.
-  double menuWorldY(double zoom) =>
-      worldVideoY + (worldVideoH * zoom) / 2 + worldGap + worldMenuH / 2;
-
-  factory _VrGeometry.compute(Size size, double aspectRatio) {
-    final eyeW = size.width / 2;
-    final eyeH = size.height;
-    final ar = aspectRatio > 0 ? aspectRatio : 16 / 9;
-
-    const depth = AppConstants.panoramaDepth;
-    const persp = AppConstants.perspective;
-    const w0 = 1.0 + depth * persp;
-
-    // Fit the virtual video screen cleanly inside the upper portion of each eye.
-    final maxScreenW = eyeW * 0.86;
-    final maxScreenH = eyeH * 0.50;
-    double screenVideoW = maxScreenW;
-    double screenVideoH = screenVideoW / ar;
-    if (screenVideoH > maxScreenH) {
-      screenVideoH = maxScreenH;
-      screenVideoW = screenVideoH * ar;
-    }
-
-    final screenVideoY = -eyeH * 0.12;
-    final screenMenuW = math.min(eyeW * 0.90, 360.0);
-    final screenMenuH = (eyeH * 0.30).clamp(96.0, 120.0);
-    final screenGap = (eyeH * 0.035).clamp(10.0, 18.0);
-
-    return _VrGeometry(
-      viewportSize: size,
-      worldVideoW: screenVideoW * w0,
-      worldVideoH: screenVideoH * w0,
-      worldVideoY: screenVideoY * w0,
-      worldMenuW: screenMenuW * w0,
-      worldMenuH: screenMenuH * w0,
-      worldGap: screenGap * w0,
-    );
-  }
-}
 
 /// Split-screen (side-by-side) VR view for cardboard-style headsets.
 class VrView extends StatefulWidget {
@@ -100,7 +45,7 @@ class _VrViewState extends State<VrView> {
   late final Timer _timer;
   Timer? _recenterTimer;
 
-  _VrGeometry? _geometry;
+  VrOpticsGeometry? _geometry;
   int _focused = -1;
   int _locked = -1;
   double _progress = 0.0;
@@ -148,7 +93,7 @@ class _VrViewState extends State<VrView> {
     });
   }
 
-  bool _isReticleOnVideo(_VrGeometry geo, Offset look, double zoom) {
+  bool _isReticleOnVideo(VrOpticsGeometry geo, Offset look, double zoom) {
     final cosYaw = math.cos(look.dx);
     if (cosYaw.abs() < 1e-4) return false;
     final hitX = -AppConstants.panoramaDepth * math.tan(look.dx);
@@ -257,11 +202,19 @@ class _VrViewState extends State<VrView> {
     super.dispose();
   }
 
-  Widget _buildEye(_VrGeometry geo, double aspectRatio, bool isLeft) {
+  Widget _buildEye(
+    VrOpticsGeometry geo,
+    double aspectRatio,
+    bool isLeft,
+    VrViewerProfile profile,
+  ) {
     final size = geo.viewportSize;
     final eyeW = size.width / 2;
     final eyeH = size.height;
-    final ipdShift = (isLeft ? 1.0 : -1.0) * AppConstants.ipdOffset;
+    final lensOffsetX = isLeft ? geo.lensOffsetX : -geo.lensOffsetX;
+    final lensOffsetY = geo.lensOffsetY;
+    final convergenceShift =
+        isLeft ? geo.convergenceShift : -geo.convergenceShift;
 
     final videoChild = RepaintBoundary(
       child: SizedBox(
@@ -291,132 +244,152 @@ class _VrViewState extends State<VrView> {
       child: ClipRect(
         child: Stack(
           children: [
-            // 1. Virtual cinema screen in upper 3D space.
-            Center(
-              child: OverflowBox(
-                minWidth: 0,
-                maxWidth: double.infinity,
-                minHeight: 0,
-                maxHeight: double.infinity,
-                child: ValueListenableBuilder2<Offset, double>(
-                  firstListenable: widget.gyro.look,
-                  secondListenable: _zoom,
-                  child: videoChild,
-                  builder: (context, look, zoom, child) {
-                    return Transform(
-                      alignment: Alignment.center,
-                      transform: worldPlaneTransform(
-                        yaw: look.dx,
-                        pitch: look.dy,
-                        yOffset: geo.worldVideoY,
-                        planeScale: zoom,
-                        ipdShift: ipdShift,
-                      ),
-                      child: child,
-                    );
-                  },
-                ),
-              ),
-            ),
-            // 2. Virtual gaze console physically below the video screen.
-            Center(
-              child: OverflowBox(
-                minWidth: 0,
-                maxWidth: double.infinity,
-                minHeight: 0,
-                maxHeight: double.infinity,
-                child: ValueListenableBuilder2<Offset, double>(
-                  firstListenable: widget.gyro.look,
-                  secondListenable: _zoom,
-                  child: menuChild,
-                  builder: (context, look, zoom, child) {
-                    return Transform(
-                      alignment: Alignment.center,
-                      transform: worldPlaneTransform(
-                        yaw: look.dx,
-                        pitch: look.dy,
-                        yOffset: geo.menuWorldY(zoom),
-                        ipdShift: ipdShift,
-                      ),
-                      child: child,
-                    );
-                  },
-                ),
-              ),
-            ),
-            // 3. Center gaze reticle (hidden while looking inside the video area).
-            Center(
-              child: ValueListenableBuilder2<Offset, double>(
-                firstListenable: widget.gyro.look,
-                secondListenable: _zoom,
-                builder: (context, look, zoom, _) {
-                  final onVideo = _isReticleOnVideo(geo, look, zoom);
-                  return ValueListenableBuilder<GazeState>(
-                    valueListenable: _gazeState,
-                    builder: (context, gaze, _) {
-                      final visible = !onVideo || gaze.focusedIndex >= 0;
-                      return AnimatedOpacity(
-                        opacity: visible ? 1.0 : 0.0,
-                        duration: const Duration(milliseconds: 120),
-                        child: _Reticle(active: gaze.focusedIndex >= 0),
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-            // 4. Delayed recenter countdown so the user can aim their head.
-            Center(
-              child: ValueListenableBuilder<int?>(
-                valueListenable: _recenterSecondsLeft,
-                builder: (context, secondsLeft, _) {
-                  if (secondsLeft == null) return const SizedBox.shrink();
-                  return IgnorePointer(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withOpacity(0.82),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: Colors.amberAccent,
-                          width: 1.5,
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: Colors.amberAccent,
+            Transform.translate(
+              offset: Offset(lensOffsetX, lensOffsetY),
+              child: Stack(
+                children: [
+                  // 1. Virtual cinema screen centered on this eye's optical axis.
+                  Center(
+                    child: OverflowBox(
+                      minWidth: 0,
+                      maxWidth: double.infinity,
+                      minHeight: 0,
+                      maxHeight: double.infinity,
+                      child: ValueListenableBuilder2<Offset, double>(
+                        firstListenable: widget.gyro.look,
+                        secondListenable: _zoom,
+                        child: videoChild,
+                        builder: (context, look, zoom, child) {
+                          return Transform(
+                            alignment: Alignment.center,
+                            transform: worldPlaneTransform(
+                              yaw: look.dx,
+                              pitch: look.dy,
+                              yOffset: geo.worldVideoY,
+                              planeScale: zoom,
+                              ipdShift: convergenceShift,
                             ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Центровка: $secondsLeft',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
+                            child: child,
+                          );
+                        },
                       ),
                     ),
-                  );
-                },
+                  ),
+                  // 2. Virtual gaze console aligned with the eye's optical axis.
+                  Center(
+                    child: OverflowBox(
+                      minWidth: 0,
+                      maxWidth: double.infinity,
+                      minHeight: 0,
+                      maxHeight: double.infinity,
+                      child: ValueListenableBuilder2<Offset, double>(
+                        firstListenable: widget.gyro.look,
+                        secondListenable: _zoom,
+                        child: menuChild,
+                        builder: (context, look, zoom, child) {
+                          return Transform(
+                            alignment: Alignment.center,
+                            transform: worldPlaneTransform(
+                              yaw: look.dx,
+                              pitch: look.dy,
+                              yOffset: geo.menuWorldY(zoom),
+                            ),
+                            child: child,
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                  // 3. Center gaze reticle (hidden while looking inside the video area).
+                  Center(
+                    child: ValueListenableBuilder2<Offset, double>(
+                      firstListenable: widget.gyro.look,
+                      secondListenable: _zoom,
+                      builder: (context, look, zoom, _) {
+                        final onVideo = _isReticleOnVideo(geo, look, zoom);
+                        return ValueListenableBuilder<GazeState>(
+                          valueListenable: _gazeState,
+                          builder: (context, gaze, _) {
+                            final visible = !onVideo || gaze.focusedIndex >= 0;
+                            return AnimatedOpacity(
+                              opacity: visible ? 1.0 : 0.0,
+                              duration: const Duration(milliseconds: 120),
+                              child: _Reticle(active: gaze.focusedIndex >= 0),
+                            );
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                  // 4. Delayed recenter countdown so the user can aim their head.
+                  Center(
+                    child: ValueListenableBuilder<int?>(
+                      valueListenable: _recenterSecondsLeft,
+                      builder: (context, secondsLeft, _) {
+                        if (secondsLeft == null) return const SizedBox.shrink();
+                        return IgnorePointer(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withOpacity(0.82),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: Colors.amberAccent,
+                                width: 1.5,
+                              ),
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: const BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: Colors.amberAccent,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Центровка: $secondsLeft',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  // 5. Honest opening/buffering/error indicator per eye.
+                  PlayerLoadingOverlay(
+                    cubit: widget.cubit,
+                    compact: true,
+                  ),
+                ],
               ),
             ),
-            // 5. Honest opening/buffering/error indicator per eye.
-            PlayerLoadingOverlay(
-              cubit: widget.cubit,
-              compact: true,
-            ),
+            if (profile.showVignette)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _LensVignettePainter(
+                      center: Offset(
+                        eyeW / 2 + lensOffsetX,
+                        eyeH / 2 + lensOffsetY,
+                      ),
+                      radius: geo.apertureRadiusDp,
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -426,6 +399,8 @@ class _VrViewState extends State<VrView> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final calCubit = sl<VrCalibrationCubit>();
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onTap: _recenterNow,
@@ -435,31 +410,44 @@ class _VrViewState extends State<VrView> {
       },
       child: ColoredBox(
         color: Colors.black,
-        child: BlocSelector<PlayerCubit, PlayerState, double>(
-          bloc: widget.cubit,
-          selector: (state) {
-            final w = state.status.width;
-            final h = state.status.height;
-            if (w != null && h != null && w > 0 && h > 0) {
-              return w / h;
-            }
-            return 16 / 9;
-          },
-          builder: (context, aspectRatio) {
-            final geo = _VrGeometry.compute(size, aspectRatio);
-            _geometry = geo;
-            return Stack(
-              children: [
-                _buildEye(geo, aspectRatio, true),
-                _buildEye(geo, aspectRatio, false),
-                Positioned(
-                  left: size.width / 2 - 1,
-                  top: 0,
-                  width: 2,
-                  height: size.height,
-                  child: const ColoredBox(color: Colors.black),
-                ),
-              ],
+        child: BlocBuilder<VrCalibrationCubit, VrCalibrationState>(
+          bloc: calCubit,
+          builder: (context, calState) {
+            final profile = calState.activeProfile;
+            final metrics = calState.screenMetrics.resolveForContext(size, dpr);
+            return BlocSelector<PlayerCubit, PlayerState, double>(
+              bloc: widget.cubit,
+              selector: (state) {
+                final w = state.status.width;
+                final h = state.status.height;
+                if (w != null && h != null && w > 0 && h > 0) {
+                  return w / h;
+                }
+                return 16 / 9;
+              },
+              builder: (context, aspectRatio) {
+                final geo = VrOpticsGeometry.compute(
+                  size,
+                  aspectRatio,
+                  profile,
+                  metrics,
+                );
+                _geometry = geo;
+                return Stack(
+                  children: [
+                    _buildEye(geo, aspectRatio, true, profile),
+                    _buildEye(geo, aspectRatio, false, profile),
+                    if (profile.showCenterDivider)
+                      Positioned(
+                        left: size.width / 2 - 1,
+                        top: 0,
+                        width: 2,
+                        height: size.height,
+                        child: const ColoredBox(color: Colors.white24),
+                      ),
+                  ],
+                );
+              },
             );
           },
         ),
@@ -507,4 +495,33 @@ class _ReticlePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ReticlePainter oldDelegate) =>
       oldDelegate.active != active;
+}
+
+class _LensVignettePainter extends CustomPainter {
+  final Offset center;
+  final double radius;
+
+  const _LensVignettePainter({required this.center, required this.radius});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final outerRadius = math.max(size.width, size.height);
+    final innerStop = (radius * 0.86 / outerRadius).clamp(0.1, 0.95);
+    final edgeStop = (radius * 1.05 / outerRadius).clamp(innerStop + 0.02, 1.0);
+    final paint = Paint()
+      ..shader = RadialGradient(
+        colors: const [
+          Colors.transparent,
+          Colors.transparent,
+          Colors.black87,
+          Colors.black,
+        ],
+        stops: [0.0, innerStop, edgeStop, 1.0],
+      ).createShader(Rect.fromCircle(center: center, radius: outerRadius));
+    canvas.drawRect(Offset.zero & size, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _LensVignettePainter oldDelegate) =>
+      oldDelegate.center != center || oldDelegate.radius != radius;
 }

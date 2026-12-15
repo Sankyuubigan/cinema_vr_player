@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../../app/di.dart';
 import '../../../../core/constants/app_constants.dart';
+import '../../../vr_calibration/presentation/screens/viewer_settings_screen.dart';
 import '../../domain/entities/resolution_mode.dart';
 import '../cinema/gyroscope_controller.dart';
 import '../cubit/player_cubit.dart';
@@ -116,10 +117,27 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
                         ),
                       ],
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.visibility, color: Colors.white),
-                      tooltip: 'VR Режим',
-                      onPressed: () => widget.cubit.toggleViewMode(),
+                    Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.tune, color: Colors.white),
+                          tooltip: 'Калибровка VR',
+                          onPressed: () async {
+                            _hideTimer?.cancel();
+                            await Navigator.of(context).push(
+                              MaterialPageRoute(
+                                builder: (_) => const ViewerSettingsScreen(),
+                              ),
+                            );
+                            _scheduleHide();
+                          },
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.visibility, color: Colors.white),
+                          tooltip: 'VR Режим',
+                          onPressed: () => widget.cubit.toggleViewMode(),
+                        ),
+                      ],
                     ),
                   ],
                 ),
