@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:io' as io;
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -26,14 +25,22 @@ class LogEntry {
   }
 }
 
-/// Broadcast stream of log entries for the in-app "Logs" tab (global_ai_docs §2.5).
+/// Broadcast stream + ring buffer of log entries for the in-app "Logs" tab (§2.5).
 class LogService {
+  static const int _maxHistory = 500;
+  static final List<LogEntry> _history = [];
   static final StreamController<LogEntry> _controller =
       StreamController<LogEntry>.broadcast();
+
+  static List<LogEntry> get history => List.unmodifiable(_history);
 
   static Stream<LogEntry> get stream => _controller.stream;
 
   static void emit(LogEntry entry) {
+    _history.add(entry);
+    if (_history.length > _maxHistory) {
+      _history.removeAt(0);
+    }
     if (!_controller.isClosed) _controller.add(entry);
   }
 }
@@ -46,9 +53,9 @@ class AppLogger {
   static Future<void> init() async {
     try {
       final dir = await getApplicationDocumentsDirectory();
-      final testDir = io.Directory('${dir.path}/test');
+      final testDir = Directory('${dir.path}/test');
       await testDir.create(recursive: true);
-      _file = io.File('${testDir.path}/last_logs');
+      _file = File('${testDir.path}/last_logs');
       // Truncate at session start (§2.5.1).
       await _file!.writeAsString('');
       AppLogger.i('Logger initialised. Log file: ${_file!.path}');
@@ -66,7 +73,7 @@ class AppLogger {
     try {
       _file?.writeAsBytesSync(
         utf8.encode('${entry.line}\n'),
-        mode: io.FileMode.append,
+        mode: FileMode.append,
       );
     } catch (_) {
       // Ignore file write failures.

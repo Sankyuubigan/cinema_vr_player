@@ -22,6 +22,8 @@ class MediaKitPlayerRepository implements PlayerRepository {
   final PlaybackSettings _settings;
 
   final ValueNotifier<int?> _textureNotifier = ValueNotifier<int?>(null);
+  final List<StreamSubscription<dynamic>> _subs = [];
+  VoidCallback? _textureListener;
   String? _currentPath;
 
   final StreamController<PlayerStatus> _statusController =
@@ -31,6 +33,9 @@ class MediaKitPlayerRepository implements PlayerRepository {
 
   DateTime? _openStart;
   bool _firstFrameLogged = false;
+  bool _firstFrameSignaled = false;
+  bool _firstFrameShown = false;
+  bool _disposed = false;
 
   String _sinceOpen() {
     if (_openStart == null) return '?';
@@ -41,74 +46,147 @@ class MediaKitPlayerRepository implements PlayerRepository {
     _buildEngine();
   }
 
-  /// (Re)create the player + video controller. The [PlaybackSettings] decide
-  /// the output [VideoControllerConfiguration.width/height] (the downscale used
-  /// by Part 4 / 2c fallback) and [hwdec].
+  /// (Re)create the player + video controller using [PlaybackSettings.scale]
+  /// and Android's default hardware acceleration (`vo=gpu`, `hwdec=auto-safe`).
   void _buildEngine() {
-    _player = Player();
-    // Hardware acceleration (MediaCodec/GPU) is on by default; set explicitly
-    // so a future config change cannot silently disable it.
-    //
-    // Surface-direct path for 4K: attach the Android Surface to MediaCodec.
-    // We do NOT force vo (leave it to media_kit's default) and explicitly
-    // request the 'mediacodec' hwdec so the decoder renders straight to the
-    // Surface instead of falling back to the slow "frame by frame" copy path.
+    _player = Player(
+      configuration: const PlayerConfiguration(
+        logLevel: MPVLogLevel.warn,
+        bufferSize: 16 * 1024 * 1024,
+        protocolWhitelist: [
+          'udp',
+          'rtp',
+          'tcp',
+          'tls',
+          'data',
+          'file',
+          'http',
+          'https',
+          'crypto',
+          'fd',
+        ],
+      ),
+    );
     _controller = VideoController(
       _player,
       configuration: VideoControllerConfiguration(
         enableHardwareAcceleration: true,
-        androidAttachSurfaceAfterVideoParameters: true,
-        hwdec: 'mediacodec',
-        width: _settings.width,
-        height: _settings.height,
+        scale: _settings.scale,
       ),
     );
-    _controller.id.addListener(() {
+    _textureListener = () {
       _textureNotifier.value = _controller.id.value;
-    });
+    };
+    _controller.id.addListener(_textureListener!);
     _textureNotifier.value = _controller.id.value;
     _wire();
-    AppLogger.i('MediaKitPlayerRepository engine built (resolution=${_settings.mode}).');
+    AppLogger.i(
+      'MediaKitPlayerRepository engine built '
+      '(resolution=${_settings.mode}, scale=${_settings.scale}).',
+    );
+  }
+
+  Future<void> _disposeEngine() async {
+    for (final sub in _subs) {
+      await sub.cancel();
+    }
+    _subs.clear();
+    if (_textureListener != null) {
+      _controller.id.removeListener(_textureListener!);
+      _textureListener = null;
+    }
+    _textureNotifier.value = null;
+    try {
+      await _player.stop();
+    } catch (e, st) {
+      AppLogger.e('player.stop failed: $e\n$st');
+    }
+    try {
+      await _player.dispose();
+    } catch (e, st) {
+      AppLogger.e('player.dispose failed: $e\n$st');
+    }
+  }
+
+  void _markFirstFrame() {
+    if (_firstFrameShown || _disposed) return;
+    _firstFrameShown = true;
+    AppLogger.i('MILESTONE first frame visible at +${_sinceOpen()} ms');
+    _emit(
+      hasFirstFrame: true,
+      isOpening: false,
+      clearOpeningStage: true,
+    );
   }
 
   void _wire() {
-    _player.stream.playing.listen((v) {
-      _emit(isPlaying: v, isOpening: false);
-      if (v) AppLogger.i('MILESTONE playing=true at +${_sinceOpen()} ms');
-    });
-    _player.stream.position.listen((v) {
-      _emit(position: v);
-      if (!_firstFrameLogged && v.inMilliseconds > 0) {
-        _firstFrameLogged = true;
-        AppLogger.i('MILESTONE first frame presented at +${_sinceOpen()} ms');
-      }
-    });
-    _player.stream.duration.listen((v) => _emit(duration: v));
-    _player.stream.buffering.listen((v) {
-      _emit(isBuffering: v);
-      AppLogger.i('MILESTONE buffering=$v at +${_sinceOpen()} ms');
-    });
-    _player.stream.volume.listen((v) => _emit(volume: v / 100.0));
-    _player.stream.width.listen((v) {
-      _emit(width: v);
-      if (v != null) AppLogger.i('MILESTONE width=$v at +${_sinceOpen()} ms');
-    });
-    _player.stream.height.listen((v) {
-      _emit(height: v);
-      if (v != null) AppLogger.i('MILESTONE height=$v at +${_sinceOpen()} ms');
-    });
-    _player.stream.track.listen((t) {
-      final c = t.video.codec;
-      if (c != null && c.isNotEmpty) _emit(codec: c);
-    });
-    _player.stream.log.listen(_handleLog);
-    _player.stream.error.listen((e) {
-      if (e.isNotEmpty) {
-        AppLogger.e('Playback error: $e');
-        _emit(error: e);
-        _maybeFlagSoftwareDecode(e);
-      }
-    });
+    _subs.add(
+      _player.stream.playing.listen((v) {
+        _emit(isPlaying: v);
+        if (v) AppLogger.i('MILESTONE playing=true at +${_sinceOpen()} ms');
+      }),
+    );
+    _subs.add(
+      _player.stream.position.listen((v) {
+        _emit(position: v);
+        if (!_firstFrameLogged && v.inMilliseconds > 0) {
+          _firstFrameLogged = true;
+          AppLogger.i('MILESTONE position advancing at +${_sinceOpen()} ms');
+        }
+        if (!_firstFrameShown &&
+            v.inMilliseconds > 0 &&
+            ((_current.width != null && _current.width! > 0) ||
+                v.inMilliseconds >= 400)) {
+          _markFirstFrame();
+        }
+      }),
+    );
+    _subs.add(_player.stream.duration.listen((v) => _emit(duration: v)));
+    _subs.add(
+      _player.stream.buffering.listen((v) {
+        _emit(isBuffering: v);
+        AppLogger.i('MILESTONE buffering=$v at +${_sinceOpen()} ms');
+      }),
+    );
+    _subs.add(_player.stream.volume.listen((v) => _emit(volume: v / 100.0)));
+    _subs.add(
+      _player.stream.width.listen((v) {
+        _emit(width: v);
+        if (v != null && v > 0) {
+          AppLogger.i('MILESTONE width=$v at +${_sinceOpen()} ms');
+          if (_current.isOpening) {
+            _emit(openingStage: 'Декодирование первого кадра…');
+          }
+          if (_firstFrameSignaled && !_firstFrameShown) {
+            _markFirstFrame();
+          }
+        }
+      }),
+    );
+    _subs.add(
+      _player.stream.height.listen((v) {
+        _emit(height: v);
+        if (v != null && v > 0) {
+          AppLogger.i('MILESTONE height=$v at +${_sinceOpen()} ms');
+        }
+      }),
+    );
+    _subs.add(
+      _player.stream.track.listen((t) {
+        final c = t.video.codec;
+        if (c != null && c.isNotEmpty) _emit(codec: c);
+      }),
+    );
+    _subs.add(_player.stream.log.listen(_handleLog));
+    _subs.add(
+      _player.stream.error.listen((e) {
+        if (e.isNotEmpty) {
+          AppLogger.e('Playback error: $e');
+          _emit(error: e, isOpening: false, clearOpeningStage: true);
+          _maybeFlagSoftwareDecode(e);
+        }
+      }),
+    );
   }
 
   void _handleLog(PlayerLog log) {
@@ -124,11 +202,8 @@ class MediaKitPlayerRepository implements PlayerRepository {
   /// UI can warn.
   void _maybeFlagSoftwareDecode(String text) {
     final lower = text.toLowerCase();
-    final mentionsCodec = lower.contains('codec') || lower.contains('кодек');
-    final mentionsOpen = lower.contains('open') || lower.contains('откр');
     final codecFailed = lower.contains('could not open codec') ||
-        (mentionsCodec && mentionsOpen) ||
-        lower.contains('using software decoding') ||
+        lower.contains('software decod') ||
         lower.contains('frame by frame');
     if (!codecFailed) return;
     if (!_current.hardwareAccelerated) return; // already flagged once
@@ -172,6 +247,9 @@ class MediaKitPlayerRepository implements PlayerRepository {
     Duration? position,
     Duration? duration,
     bool? isBuffering,
+    bool? isOpening,
+    bool? hasFirstFrame,
+    String? openingStage,
     double? volume,
     int? width,
     int? height,
@@ -179,13 +257,18 @@ class MediaKitPlayerRepository implements PlayerRepository {
     String? codec,
     bool? hardwareAccelerated,
     String? decodeWarning,
-    bool? isOpening,
+    bool clearOpeningStage = false,
+    bool clearError = false,
+    bool clearDecodeWarning = false,
   }) {
     _current = _current.copyWith(
       isPlaying: isPlaying,
       position: position,
       duration: duration,
       isBuffering: isBuffering,
+      isOpening: isOpening,
+      hasFirstFrame: hasFirstFrame,
+      openingStage: openingStage,
       volume: volume,
       width: width,
       height: height,
@@ -193,7 +276,9 @@ class MediaKitPlayerRepository implements PlayerRepository {
       codec: codec,
       hardwareAccelerated: hardwareAccelerated,
       decodeWarning: decodeWarning,
-      isOpening: isOpening,
+      clearOpeningStage: clearOpeningStage,
+      clearError: clearError,
+      clearDecodeWarning: clearDecodeWarning,
     );
     if (!_statusController.isClosed) _statusController.add(_current);
   }
@@ -209,12 +294,19 @@ class MediaKitPlayerRepository implements PlayerRepository {
     _currentPath = path;
     _openStart = DateTime.now();
     _firstFrameLogged = false;
-    _emit(isOpening: true);
+    _firstFrameSignaled = false;
+    _firstFrameShown = false;
+    _emit(
+      isOpening: true,
+      hasFirstFrame: false,
+      openingStage: 'Инициализация видеовыхода…',
+      clearError: true,
+      clearDecodeWarning: true,
+    );
+
     final sw = Stopwatch()..start();
     AppLogger.i('OPEN start: $path');
     if (path.startsWith('fd://')) {
-      // Content-URI file descriptor opened directly in the engine — no cache
-      // copy (see NativeVideoPicker). Skip stat; the path is not a real file.
       AppLogger.i('OPEN fd:// open — no copy, no File stat.');
     } else {
       try {
@@ -231,16 +323,58 @@ class MediaKitPlayerRepository implements PlayerRepository {
         AppLogger.w('OPEN file stat failed: $e\n$st');
       }
     }
+
     try {
+      // Ensure VideoController finishes attaching vo/hwdec before opening media.
+      try {
+        await _controller.platform.future.timeout(const Duration(seconds: 2));
+      } catch (e) {
+        AppLogger.w('VideoController initialization wait warning: $e');
+      }
+      if (_disposed) return;
+
+      final platform = _player.platform;
+      if (platform is NativePlayer) {
+        try {
+          await platform.setProperty('sub-auto', 'no');
+          await platform.setProperty('audio-file-auto', 'no');
+          await platform.setProperty('cache-pause-initial', 'no');
+          await platform.setProperty('cache-pause', 'no');
+          await platform.setProperty('framedrop', 'vo');
+        } catch (e) {
+          AppLogger.w('NativePlayer fast-start tuning failed: $e');
+        }
+      }
+      if (_disposed) return;
+
+      unawaited(
+        _controller.waitUntilFirstFrameRendered.then((_) {
+          if (_disposed) return;
+          _firstFrameSignaled = true;
+          AppLogger.i(
+            'MILESTONE waitUntilFirstFrameRendered at +${_sinceOpen()} ms',
+          );
+          if ((_current.width != null && _current.width! > 0) ||
+              _current.position > Duration.zero) {
+            _markFirstFrame();
+          }
+        }).catchError((Object e) {
+          AppLogger.w('waitUntilFirstFrameRendered warning: $e');
+        }),
+      );
+
+      _emit(openingStage: 'Открытие файла…');
       await _player.open(Media(path));
       AppLogger.i('OPEN player.open() returned in ${sw.elapsedMilliseconds} ms');
+      if (!_disposed && !_firstFrameShown && _current.isOpening) {
+        _emit(openingStage: 'Подготовка декодера…');
+      }
     } catch (e, st) {
       AppLogger.e(
         'OPEN player.open() FAILED after ${sw.elapsedMilliseconds} ms: $e\n$st',
       );
+      _emit(error: '$e', isOpening: false, clearOpeningStage: true);
       rethrow;
-    } finally {
-      _emit(isOpening: false);
     }
   }
 
@@ -249,21 +383,25 @@ class MediaKitPlayerRepository implements PlayerRepository {
     if (_settings.mode == mode) return;
     _settings.mode = mode;
     final path = _currentPath;
+    final resumePosition = _current.position;
+    final wasPlaying = _current.isPlaying;
+    final savedVolume = _current.volume;
     AppLogger.i('Resolution change -> ${mode.name}; recreating engine.');
-    try {
-      await _player.stop();
-    } catch (e, st) {
-      AppLogger.e('stop on res change failed: $e\n$st');
-    }
-    try {
-      await _player.dispose();
-    } catch (e, st) {
-      AppLogger.e('player dispose on res change failed: $e\n$st');
-    }
+
+    await _disposeEngine();
+    if (_disposed) return;
     _buildEngine();
+
     if (path != null) {
       try {
-        await _player.open(Media(path));
+        await open(path);
+        await setVolume(savedVolume);
+        if (resumePosition > const Duration(seconds: 1)) {
+          await seek(resumePosition);
+        }
+        if (!wasPlaying) {
+          await pause();
+        }
         AppLogger.i('Reopened after resolution change: $path');
       } catch (e, st) {
         AppLogger.e('Reopen after res change FAILED: $e\n$st');
@@ -289,15 +427,11 @@ class MediaKitPlayerRepository implements PlayerRepository {
 
   @override
   Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
     AppLogger.i('Disposing player engine.');
-    try {
-      // Stop playback so audio/video cannot continue in the background
-      // (e.g. after the user presses back).
-      await _player.stop();
-    } catch (e, st) {
-      AppLogger.e('player.stop failed: $e\n$st');
-    }
-    await _player.dispose();
+    await _disposeEngine();
+    _textureNotifier.dispose();
     await _statusController.close();
   }
 }

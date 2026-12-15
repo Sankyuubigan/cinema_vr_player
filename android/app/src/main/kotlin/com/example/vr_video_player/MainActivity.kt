@@ -7,7 +7,10 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import io.flutter.embedding.android.FlutterActivity
@@ -15,9 +18,12 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val fds = ConcurrentHashMap<Int, ParcelFileDescriptor>()
+    private val ioExecutor = Executors.newCachedThreadPool()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var pickerResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -26,8 +32,14 @@ class MainActivity : FlutterActivity() {
         // Device decoder enumeration (used by the "Кодеки" screen).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DECODERS_CHANNEL)
             .setMethodCallHandler { call, result ->
-                if (call.method == "list") result.success(listDecoders())
-                else result.notImplemented()
+                if (call.method == "list") {
+                    ioExecutor.execute {
+                        val decoders = listDecoders()
+                        mainHandler.post { result.success(decoders) }
+                    }
+                } else {
+                    result.notImplemented()
+                }
             }
 
         // Native SAF video picker that opens the file directly via a
@@ -36,15 +48,30 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "pickVideo" -> {
+                        pickerResult?.success(null)
                         pickerResult = result
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE)
                             type = "video/*"
                         }
-                        startActivityForResult(intent, PICK_REQUEST_CODE)
+                        try {
+                            startActivityForResult(intent, PICK_REQUEST_CODE)
+                        } catch (e: Exception) {
+                            pickerResult = null
+                            result.error("NO_PICKER", e.message, null)
+                        }
                     }
                     "openFd" -> openFd(call, result)
                     "closeFd" -> closeFd(call, result)
+                    "setKeepScreenOn" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        if (enabled) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -65,14 +92,19 @@ class MainActivity : FlutterActivity() {
             result.success(null)
             return
         }
-        try {
-            contentResolver.takePersistableUriPermission(
-                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } catch (_: Exception) {
-            // Session grant from ACTION_OPEN_DOCUMENT is sufficient for playback.
+        ioExecutor.execute {
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+                // Session grant from ACTION_OPEN_DOCUMENT is sufficient for playback.
+            }
+            val name = queryDisplayName(uri)
+            mainHandler.post {
+                result.success(mapOf("uri" to uri.toString(), "name" to name))
+            }
         }
-        result.success(mapOf("uri" to uri.toString(), "name" to queryDisplayName(uri)))
     }
 
     private fun openFd(call: MethodCall, result: MethodChannel.Result) {
@@ -81,18 +113,22 @@ class MainActivity : FlutterActivity() {
             result.error("NO_URI", "uri is null", null)
             return
         }
-        try {
-            val pfd = contentResolver.openFileDescriptor(Uri.parse(uri), "r")
-            if (pfd == null) {
-                result.error("NO_FD", "openFileDescriptor returned null", null)
-                return
+        ioExecutor.execute {
+            try {
+                val pfd = contentResolver.openFileDescriptor(Uri.parse(uri), "r")
+                if (pfd == null) {
+                    mainHandler.post {
+                        result.error("NO_FD", "openFileDescriptor returned null", null)
+                    }
+                    return@execute
+                }
+                // Keep the descriptor alive for the whole playback session; the Dart
+                // side calls closeFd() on exit. mpv reads directly from this fd.
+                fds[pfd.fd] = pfd
+                mainHandler.post { result.success("fd://${pfd.fd}") }
+            } catch (e: Exception) {
+                mainHandler.post { result.error("OPEN_FD", e.message, null) }
             }
-            // Keep the descriptor alive for the whole playback session; the Dart
-            // side calls closeFd() on exit. mpv reads directly from this fd.
-            fds[pfd.fd] = pfd
-            result.success("fd://${pfd.fd}")
-        } catch (e: Exception) {
-            result.error("OPEN_FD", e.message, null)
         }
     }
 
@@ -102,8 +138,25 @@ class MainActivity : FlutterActivity() {
             result.error("NO_FD", "fd is null", null)
             return
         }
-        fds.remove(fd)?.close()
-        result.success(null)
+        ioExecutor.execute {
+            try {
+                fds.remove(fd)?.close()
+            } catch (_: Exception) {
+            }
+            mainHandler.post { result.success(null) }
+        }
+    }
+
+    override fun onDestroy() {
+        for (pfd in fds.values) {
+            try {
+                pfd.close()
+            } catch (_: Exception) {
+            }
+        }
+        fds.clear()
+        ioExecutor.shutdown()
+        super.onDestroy()
     }
 
     private fun queryDisplayName(uri: Uri): String {

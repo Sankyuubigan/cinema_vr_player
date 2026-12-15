@@ -5,6 +5,8 @@ class PlayerStatus {
   final Duration duration;
   final bool isBuffering;
   final bool isOpening;
+  final bool hasFirstFrame;
+  final String? openingStage;
   final double volume; // 0.0 - 1.0
   final int? width;
   final int? height;
@@ -28,6 +30,8 @@ class PlayerStatus {
     this.duration = Duration.zero,
     this.isBuffering = false,
     this.isOpening = false,
+    this.hasFirstFrame = false,
+    this.openingStage,
     this.volume = 1.0,
     this.width,
     this.height,
@@ -45,6 +49,8 @@ class PlayerStatus {
     Duration? duration,
     bool? isBuffering,
     bool? isOpening,
+    bool? hasFirstFrame,
+    String? openingStage,
     double? volume,
     int? width,
     int? height,
@@ -52,6 +58,9 @@ class PlayerStatus {
     String? codec,
     bool? hardwareAccelerated,
     String? decodeWarning,
+    bool clearOpeningStage = false,
+    bool clearError = false,
+    bool clearDecodeWarning = false,
   }) {
     return PlayerStatus(
       isPlaying: isPlaying ?? this.isPlaying,
@@ -59,13 +68,15 @@ class PlayerStatus {
       duration: duration ?? this.duration,
       isBuffering: isBuffering ?? this.isBuffering,
       isOpening: isOpening ?? this.isOpening,
+      hasFirstFrame: hasFirstFrame ?? this.hasFirstFrame,
+      openingStage: clearOpeningStage ? null : (openingStage ?? this.openingStage),
       volume: volume ?? this.volume,
       width: width ?? this.width,
       height: height ?? this.height,
-      error: error ?? this.error,
+      error: clearError ? null : (error ?? this.error),
       codec: codec ?? this.codec,
       hardwareAccelerated: hardwareAccelerated ?? this.hardwareAccelerated,
-      decodeWarning: decodeWarning ?? this.decodeWarning,
+      decodeWarning: clearDecodeWarning ? null : (decodeWarning ?? this.decodeWarning),
     );
   }
 }

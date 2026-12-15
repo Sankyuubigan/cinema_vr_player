@@ -4,11 +4,10 @@ enum ResolutionMode {
   /// hardware decoder + Surface on the device for 4K to be smooth.
   native,
 
-  /// Downscale output to 1080p — much lighter for weak devices / when the
-  /// MediaCodec Surface path is unavailable (frame-by-frame fallback).
+  /// Downscale output render scale — lighter for weak devices.
   p1080,
 
-  /// Downscale output to 720p — minimal load.
+  /// Minimal render scale for heavy files.
   p720,
 }
 
@@ -17,6 +16,17 @@ class PlaybackSettings {
   ResolutionMode mode;
 
   PlaybackSettings([this.mode = ResolutionMode.native]);
+
+  double get scale {
+    switch (mode) {
+      case ResolutionMode.p1080:
+        return 0.5;
+      case ResolutionMode.p720:
+        return 0.35;
+      case ResolutionMode.native:
+        return 1.0;
+    }
+  }
 
   int? get width {
     switch (mode) {
