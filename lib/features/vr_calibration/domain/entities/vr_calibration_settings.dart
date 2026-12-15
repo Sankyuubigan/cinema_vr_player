@@ -137,6 +137,8 @@ class VrOpticsGeometry {
   final double apertureRadiusDp;
   final double worldVideoW;
   final double worldVideoH;
+  final double worldBrowserW;
+  final double worldBrowserH;
   final double worldVideoY;
   final double worldMenuW;
   final double worldMenuH;
@@ -151,15 +153,19 @@ class VrOpticsGeometry {
     required this.apertureRadiusDp,
     required this.worldVideoW,
     required this.worldVideoH,
+    required this.worldBrowserW,
+    required this.worldBrowserH,
     required this.worldVideoY,
     required this.worldMenuW,
     required this.worldMenuH,
     required this.worldGap,
   });
 
-  /// Keeps the gaze console anchored right below the zoomed video's bottom edge.
-  double menuWorldY(double zoom) =>
-      worldVideoY + (worldVideoH * zoom) / 2 + worldGap + worldMenuH / 2;
+  /// Keeps the gaze console anchored right below the zoomed video or browser.
+  double menuWorldY(double zoom, {bool isBrowserOpen = false}) {
+    final stageH = isBrowserOpen ? worldBrowserH : worldVideoH;
+    return worldVideoY + (stageH * zoom) / 2 + worldGap + worldMenuH / 2;
+  }
 
   factory VrOpticsGeometry.compute(
     Size size,
@@ -229,6 +235,14 @@ class VrOpticsGeometry {
       screenVideoW = screenVideoH * ar;
     }
 
+    double screenBrowserW = maxScreenW;
+    double screenBrowserH = screenBrowserW / (16 / 10);
+    final maxBrowserH = maxScreenH * 1.05;
+    if (screenBrowserH > maxBrowserH) {
+      screenBrowserH = maxBrowserH;
+      screenBrowserW = screenBrowserH * (16 / 10);
+    }
+
     const depth = AppConstants.panoramaDepth;
     const persp = AppConstants.perspective;
     const w0 = 1.0 + depth * persp;
@@ -247,6 +261,8 @@ class VrOpticsGeometry {
       apertureRadiusDp: apertureRadiusDp,
       worldVideoW: screenVideoW * w0,
       worldVideoH: screenVideoH * w0,
+      worldBrowserW: screenBrowserW * w0,
+      worldBrowserH: screenBrowserH * w0,
       worldVideoY: screenVideoY * w0,
       worldMenuW: screenMenuW * w0,
       worldMenuH: screenMenuH * w0,

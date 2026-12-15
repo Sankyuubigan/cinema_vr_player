@@ -1,5 +1,6 @@
 package com.example.vr_video_player
 
+import android.Manifest
 import android.app.Activity
 import android.content.ContentResolver
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.media.MediaCodecInfo
@@ -29,6 +31,8 @@ class MainActivity : FlutterActivity() {
     private val ioExecutor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pickerResult: MethodChannel.Result? = null
+    private var treePickerResult: MethodChannel.Result? = null
+    private var permissionResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -105,34 +109,202 @@ class MainActivity : FlutterActivity() {
                     result.notImplemented()
                 }
             }
+
+        // Media library channel: MediaStore video folders + SAF directory trees.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LIBRARY_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasPermission" -> {
+                        result.success(MediaLibraryHelper.hasVideoPermission(this))
+                    }
+                    "requestPermission" -> {
+                        requestVideoPermission(result)
+                    }
+                    "listVideoFolders" -> {
+                        ioExecutor.execute {
+                            try {
+                                val list = MediaLibraryHelper.listVideoFolders(contentResolver)
+                                mainHandler.post { result.success(list) }
+                            } catch (e: Exception) {
+                                mainHandler.post { result.error("LIST_FOLDERS", e.message, null) }
+                            }
+                        }
+                    }
+                    "listVideosInFolder" -> {
+                        val folderId = call.argument<String>("folderId")
+                        if (folderId == null) {
+                            result.error("NO_FOLDER_ID", "folderId is null", null)
+                            return@setMethodCallHandler
+                        }
+                        ioExecutor.execute {
+                            try {
+                                val list = MediaLibraryHelper.listVideosInFolder(
+                                    contentResolver,
+                                    folderId,
+                                )
+                                mainHandler.post { result.success(list) }
+                            } catch (e: Exception) {
+                                mainHandler.post { result.error("LIST_VIDEOS", e.message, null) }
+                            }
+                        }
+                    }
+                    "pickTreeFolder" -> {
+                        treePickerResult?.success(null)
+                        treePickerResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                            addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                            )
+                        }
+                        try {
+                            startActivityForResult(intent, TREE_PICK_REQUEST_CODE)
+                        } catch (e: Exception) {
+                            treePickerResult = null
+                            result.error("NO_TREE_PICKER", e.message, null)
+                        }
+                    }
+                    "listSafChildren" -> {
+                        val treeUri = call.argument<String>("treeUri")
+                        val documentId = call.argument<String>("documentId")
+                        if (treeUri == null) {
+                            result.error("NO_TREE_URI", "treeUri is null", null)
+                            return@setMethodCallHandler
+                        }
+                        ioExecutor.execute {
+                            try {
+                                val data = MediaLibraryHelper.listSafChildren(
+                                    contentResolver,
+                                    treeUri,
+                                    documentId,
+                                )
+                                mainHandler.post { result.success(data) }
+                            } catch (e: Exception) {
+                                mainHandler.post { result.error("LIST_SAF", e.message, null) }
+                            }
+                        }
+                    }
+                    "releaseSafFolder" -> {
+                        val treeUri = call.argument<String>("treeUri")
+                        if (treeUri != null) {
+                            try {
+                                contentResolver.releasePersistableUriPermission(
+                                    Uri.parse(treeUri),
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                                )
+                            } catch (_: Exception) {
+                            }
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun requestVideoPermission(result: MethodChannel.Result) {
+        if (MediaLibraryHelper.hasVideoPermission(this)) {
+            result.success(true)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            result.success(true)
+            return
+        }
+        permissionResult?.success(false)
+        permissionResult = result
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        requestPermissions(perms, PERMISSION_REQUEST_CODE)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != PERMISSION_REQUEST_CODE) return
+        val callback = permissionResult
+        permissionResult = null
+        callback?.success(MediaLibraryHelper.hasVideoPermission(this))
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != PICK_REQUEST_CODE) return
-        val result = pickerResult
-        pickerResult = null
-        if (result == null) return
-        if (resultCode != Activity.RESULT_OK || data == null) {
-            result.success(null)
-            return
-        }
-        val uri = data.data
-        if (uri == null) {
-            result.success(null)
-            return
-        }
-        ioExecutor.execute {
-            try {
-                contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {
-                // Session grant from ACTION_OPEN_DOCUMENT is sufficient for playback.
+        if (requestCode == PICK_REQUEST_CODE) {
+            val callback = pickerResult
+            pickerResult = null
+            if (callback == null) return
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                callback.success(null)
+                return
             }
-            val name = queryDisplayName(uri)
-            mainHandler.post {
-                result.success(mapOf("uri" to uri.toString(), "name" to name))
+            val uri = data.data
+            if (uri == null) {
+                callback.success(null)
+                return
+            }
+            ioExecutor.execute {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                    // Session grant from ACTION_OPEN_DOCUMENT is sufficient for playback.
+                }
+                val name = queryDisplayName(uri)
+                mainHandler.post {
+                    callback.success(mapOf("uri" to uri.toString(), "name" to name))
+                }
+            }
+            return
+        }
+
+        if (requestCode == TREE_PICK_REQUEST_CODE) {
+            val callback = treePickerResult
+            treePickerResult = null
+            if (callback == null) return
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                callback.success(null)
+                return
+            }
+            val uri = data.data
+            if (uri == null) {
+                callback.success(null)
+                return
+            }
+            ioExecutor.execute {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {
+                }
+                val docId = DocumentsContract.getTreeDocumentId(uri)
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(uri, docId)
+                val queriedName = queryDisplayName(docUri)
+                val fallbackName = docId
+                    .substringAfterLast(':')
+                    .substringAfterLast('/')
+                    .ifEmpty { "Папка" }
+                val name = if (queriedName == "video" || queriedName.isBlank()) {
+                    fallbackName
+                } else {
+                    queriedName
+                }
+                mainHandler.post {
+                    callback.success(
+                        mapOf(
+                            "treeUri" to uri.toString(),
+                            "documentId" to docId,
+                            "name" to name,
+                        )
+                    )
+                }
             }
         }
     }
@@ -302,6 +474,9 @@ class MainActivity : FlutterActivity() {
         private const val PICKER_CHANNEL = "com.vrplayer/videopicker"
         private const val DISPLAY_CHANNEL = "com.vrplayer/display"
         private const val INSTALLER_CHANNEL = "com.vrplayer/installer"
+        private const val LIBRARY_CHANNEL = "com.vrplayer/library"
         private const val PICK_REQUEST_CODE = 7351
+        private const val TREE_PICK_REQUEST_CODE = 7352
+        private const val PERMISSION_REQUEST_CODE = 7353
     }
 }

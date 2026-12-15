@@ -1,6 +1,9 @@
 class AppConstants {
   // Gaze dwell time before an action fires (milliseconds).
-  static const int gazeDwellMs = 1500;
+  static const int gazeDwellMs = 1300;
+
+  // Number of folder/file cards shown per page inside the VR browser.
+  static const int vrBrowserPageSize = 4;
 
   // Delay (seconds) after triggering the VR "Центр" gaze button so the user
   // can turn their head to the desired forward direction.

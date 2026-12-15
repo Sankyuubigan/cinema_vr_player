@@ -51,3 +51,17 @@ Offset? projectPlanePoint(Matrix4 matrix, double lx, double ly) {
   if (w <= 0.001) return null;
   return Offset(x / w, y / w);
 }
+
+/// Intersects the central gaze ray (screen center `(0, 0)`) with the local
+/// plane `(lx, ly, 0)` transformed by [matrix]. Returns local `(lx, ly)`
+/// relative to the plane center, or `null` if parallel or behind the camera.
+Offset? intersectPlaneLocal(Matrix4 matrix) {
+  final m = matrix.storage;
+  final det = m[0] * m[5] - m[4] * m[1];
+  if (det.abs() < 1e-6) return null;
+  final lx = (m[4] * m[13] - m[5] * m[12]) / det;
+  final ly = (m[1] * m[12] - m[0] * m[13]) / det;
+  final w = m[3] * lx + m[7] * ly + m[15];
+  if (w <= 0.001) return null;
+  return Offset(lx, ly);
+}

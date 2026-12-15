@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 
 /// Logical action triggered by a gaze target.
 enum GazeAction {
+  prevVideo,
   seekBackward,
   playPause,
   seekForward,
+  nextVideo,
+  toggleBrowser,
   volumeDown,
   volumeUp,
   zoomOut,

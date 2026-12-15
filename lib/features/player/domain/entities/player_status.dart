@@ -61,6 +61,7 @@ class PlayerStatus {
     bool clearOpeningStage = false,
     bool clearError = false,
     bool clearDecodeWarning = false,
+    bool clearVideoMeta = false,
   }) {
     return PlayerStatus(
       isPlaying: isPlaying ?? this.isPlaying,
@@ -71,10 +72,10 @@ class PlayerStatus {
       hasFirstFrame: hasFirstFrame ?? this.hasFirstFrame,
       openingStage: clearOpeningStage ? null : (openingStage ?? this.openingStage),
       volume: volume ?? this.volume,
-      width: width ?? this.width,
-      height: height ?? this.height,
+      width: clearVideoMeta ? null : (width ?? this.width),
+      height: clearVideoMeta ? null : (height ?? this.height),
       error: clearError ? null : (error ?? this.error),
-      codec: codec ?? this.codec,
+      codec: clearVideoMeta ? null : (codec ?? this.codec),
       hardwareAccelerated: hardwareAccelerated ?? this.hardwareAccelerated,
       decodeWarning: clearDecodeWarning ? null : (decodeWarning ?? this.decodeWarning),
     );

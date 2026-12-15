@@ -117,6 +117,31 @@ class _ControlsOverlayState extends State<ControlsOverlay> {
                         ),
                       ],
                     ),
+                    Expanded(
+                      child: BlocSelector<PlayerCubit, PlayerState, String?>(
+                        bloc: widget.cubit,
+                        selector: (s) => s.currentTitle,
+                        builder: (context, title) {
+                          if (title == null || title.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                     Row(
                       children: [
                         IconButton(
@@ -306,6 +331,19 @@ class _ProgressAndButtonsState extends State<_ProgressAndButtons> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
+                if (state.playlist.length > 1)
+                  IconButton(
+                    icon: const Icon(Icons.skip_previous),
+                    color: state.hasPrevious ? Colors.white : Colors.white30,
+                    iconSize: 36,
+                    tooltip: 'Предыдущее видео',
+                    onPressed: state.hasPrevious
+                        ? () {
+                            widget.onInteraction();
+                            widget.cubit.playPrevious();
+                          }
+                        : null,
+                  ),
                 IconButton(
                   icon: const Icon(Icons.replay_10),
                   color: Colors.white,
@@ -341,6 +379,19 @@ class _ProgressAndButtonsState extends State<_ProgressAndButtons> {
                     widget.cubit.seekBy(const Duration(seconds: 10));
                   },
                 ),
+                if (state.playlist.length > 1)
+                  IconButton(
+                    icon: const Icon(Icons.skip_next),
+                    color: state.hasNext ? Colors.white : Colors.white30,
+                    iconSize: 36,
+                    tooltip: 'Следующее видео',
+                    onPressed: state.hasNext
+                        ? () {
+                            widget.onInteraction();
+                            widget.cubit.playNext();
+                          }
+                        : null,
+                  ),
               ],
             ),
             if (status.decodeWarning != null)

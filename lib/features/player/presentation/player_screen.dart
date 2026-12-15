@@ -5,6 +5,10 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/di.dart';
 import '../../../core/utils/logger.dart';
+import '../../media_library/domain/entities/media_library_models.dart';
+import '../../media_library/domain/repositories/media_library_repository.dart';
+import '../../media_library/presentation/cubit/vr_browser_cubit.dart';
+import '../../recent/data/recent_videos_service.dart';
 import '../data/datasources/native_video_picker.dart';
 import '../domain/entities/view_mode.dart';
 import '../domain/repositories/player_repository.dart';
@@ -15,10 +19,29 @@ import 'cubit/player_state.dart';
 import 'vr/vr_view.dart';
 
 /// Hosts the player: picks the normal or VR view based on [PlayerState].
+/// Can also launch straight into VR mode without a video pre-selected so the
+/// user can browse folders and switch videos inside the headset.
 class PlayerScreen extends StatefulWidget {
-  final String filePath;
+  final String? filePath;
+  final ViewMode initialViewMode;
+  final String? initialUri;
+  final String? initialTitle;
+  final String? initialFolderTitle;
+  final List<MediaVideoEntry> initialPlaylist;
+  final int initialIndex;
+  final MediaFolderEntry? initialFolder;
 
-  const PlayerScreen({super.key, required this.filePath});
+  const PlayerScreen({
+    super.key,
+    this.filePath,
+    this.initialViewMode = ViewMode.normal,
+    this.initialUri,
+    this.initialTitle,
+    this.initialFolderTitle,
+    this.initialPlaylist = const [],
+    this.initialIndex = -1,
+    this.initialFolder,
+  });
 
   @override
   State<PlayerScreen> createState() => _PlayerScreenState();
@@ -26,6 +49,7 @@ class PlayerScreen extends StatefulWidget {
 
 class _PlayerScreenState extends State<PlayerScreen> {
   late final PlayerCubit _cubit;
+  late final VrBrowserCubit _browserCubit;
   late final GyroscopeController _gyro;
   // Get a FRESH instance from the factory every time the screen is created.
   final PlayerRepository _repository = sl<PlayerRepository>();
@@ -34,16 +58,33 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
-    _cubit = PlayerCubit(_repository, widget.filePath);
+    _cubit = PlayerCubit(
+      _repository,
+      sl<NativeVideoPicker>(),
+      sl<RecentVideosService>(),
+      widget.filePath,
+      initialViewMode: widget.initialViewMode,
+      initialUri: widget.initialUri,
+      initialTitle: widget.initialTitle,
+      initialFolderTitle: widget.initialFolderTitle,
+      initialPlaylist: widget.initialPlaylist,
+      initialIndex: widget.initialIndex,
+      initialVrBrowserOpen:
+          widget.initialViewMode == ViewMode.vr && widget.filePath == null,
+    );
+    _browserCubit = VrBrowserCubit(
+      sl<MediaLibraryRepository>(),
+      sl<RecentVideosService>(),
+    )..init(initialFolder: widget.initialFolder);
     _gyro = GyroscopeController();
     _gyro.start();
     sl<NativeVideoPicker>().setKeepScreenOn(true);
     _cubit.load();
   }
 
-  /// Stop playback, free the engine, and only then close this screen's file
+  /// Stop playback, free the engine, and only then close the active file
   /// descriptor and release keep-screen-on.
-  Future<void> _releasePlayer() async {
+  Future<void> _releasePlayer(String? activePath) async {
     if (_released) return;
     _released = true;
     try {
@@ -56,10 +97,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
     } catch (e, st) {
       AppLogger.e('dispose on exit failed: $e\n$st');
     }
-    try {
-      await sl<NativeVideoPicker>().releasePath(widget.filePath);
-    } catch (e, st) {
-      AppLogger.e('release video fd on exit failed: $e\n$st');
+    if (activePath != null) {
+      try {
+        await sl<NativeVideoPicker>().releasePath(activePath);
+      } catch (e, st) {
+        AppLogger.e('release video fd on exit failed: $e\n$st');
+      }
     }
     try {
       await sl<NativeVideoPicker>().setKeepScreenOn(false);
@@ -70,8 +113,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   void dispose() {
+    final activePath = _cubit.state.filePath;
     _gyro.dispose();
-    unawaited(_releasePlayer());
+    unawaited(_releasePlayer(activePath));
+    _browserCubit.close();
     _cubit.close();
     super.dispose();
   }
@@ -87,6 +132,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
             return VrView(
               repository: _repository,
               cubit: _cubit,
+              browserCubit: _browserCubit,
               gyro: _gyro,
             );
           }

@@ -1,5 +1,7 @@
 import 'package:get_it/get_it.dart';
 
+import '../features/media_library/data/repositories/native_media_library_repository.dart';
+import '../features/media_library/domain/repositories/media_library_repository.dart';
 import '../features/player/data/datasources/decoder_capabilities_native.dart';
 import '../features/player/data/datasources/native_video_picker.dart';
 import '../features/player/data/repositories/media_kit_player_repository.dart';
@@ -29,6 +31,9 @@ void configureDependencies() {
   sl.registerLazySingleton<DecoderRepository>(() => DecoderCapabilitiesNative());
   sl.registerLazySingleton<NativeVideoPicker>(() => NativeVideoPicker());
   sl.registerLazySingleton<RecentVideosService>(() => RecentVideosService());
+  sl.registerLazySingleton<MediaLibraryRepository>(
+    () => NativeMediaLibraryRepository(),
+  );
   sl.registerLazySingleton<VrCalibrationRepository>(
     () => VrCalibrationRepositoryImpl(),
   );

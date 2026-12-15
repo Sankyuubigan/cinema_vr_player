@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../../../app/di.dart';
 import '../../../core/utils/logger.dart';
+import '../../media_library/domain/entities/media_library_models.dart';
+import '../../media_library/domain/repositories/media_library_repository.dart';
 import '../../player/data/datasources/native_video_picker.dart';
 import '../../player/domain/entities/video_source.dart';
+import '../../player/domain/entities/view_mode.dart';
 import '../../player/presentation/decoder_info_screen.dart';
 import '../../player/presentation/player_screen.dart';
 import '../../player/presentation/settings/settings_screen.dart';
@@ -19,7 +22,9 @@ class FileExplorerScreen extends StatefulWidget {
 
 class _FileExplorerScreenState extends State<FileExplorerScreen> {
   final _recentService = sl<RecentVideosService>();
+  final _libraryRepo = sl<MediaLibraryRepository>();
   List<VideoSource> _recent = [];
+  List<MediaFolderEntry> _savedFolders = [];
   bool _loadingRecent = true;
   bool _opening = false;
   String _openingMessage = '';
@@ -27,12 +32,103 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
   @override
   void initState() {
     super.initState();
-    _loadRecent();
+    _loadLibraryData();
   }
 
-  Future<void> _loadRecent() async {
+  Future<void> _loadLibraryData() async {
     final list = await _recentService.getAll();
-    if (mounted) setState(() { _recent = list; _loadingRecent = false; });
+    final folders = await _libraryRepo.getSavedSafFolders();
+    if (mounted) {
+      setState(() {
+        _recent = list;
+        _savedFolders = folders;
+        _loadingRecent = false;
+      });
+    }
+  }
+
+  Future<void> _enterVrMode(
+    BuildContext context, {
+    MediaFolderEntry? initialFolder,
+  }) async {
+    if (_opening) return;
+    setState(() {
+      _opening = true;
+      _openingMessage = 'Подготовка VR-режима…';
+    });
+    try {
+      var hasPerm = await _libraryRepo.hasPermission();
+      if (!hasPerm) {
+        hasPerm = await _libraryRepo.requestPermission();
+        if (!hasPerm && context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Доступ ко всем папкам не выдан — в VR доступны недавние и добавленные папки.',
+              ),
+            ),
+          );
+        }
+      }
+      if (!context.mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PlayerScreen(
+            initialViewMode: ViewMode.vr,
+            initialFolder: initialFolder,
+          ),
+        ),
+      );
+      await _loadLibraryData();
+    } catch (e, st) {
+      AppLogger.e('Enter VR mode failed: $e\n$st');
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не удалось запустить VR-режим: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  Future<void> _addFolder(BuildContext context) async {
+    if (_opening) return;
+    setState(() {
+      _opening = true;
+      _openingMessage = 'Выбор папки…';
+    });
+    try {
+      final folder = await _libraryRepo.pickSafFolder();
+      if (!context.mounted) return;
+      if (folder == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Папка не выбрана.')),
+        );
+        return;
+      }
+      await _loadLibraryData();
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Добавлена папка «${folder.name}»')),
+      );
+    } catch (e, st) {
+      AppLogger.e('Add folder failed: $e\n$st');
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка добавления папки: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  Future<void> _removeFolder(MediaFolderEntry folder) async {
+    if (folder.treeUri == null) return;
+    await _libraryRepo.removeSafFolder(folder.treeUri!);
+    await _loadLibraryData();
   }
 
   Future<void> _pick(BuildContext context) async {
@@ -57,9 +153,13 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder: (_) => PlayerScreen(filePath: source.path),
+          builder: (_) => PlayerScreen(
+            filePath: source.path,
+            initialUri: source.uri,
+            initialTitle: source.name,
+          ),
         ),
-      ).then((_) => _loadRecent());
+      ).then((_) => _loadLibraryData());
     } catch (e, st) {
       AppLogger.e('File pick failed: $e\n$st');
       if (context.mounted) {
@@ -72,7 +172,11 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
     }
   }
 
-  Future<void> _openRecent(BuildContext context, VideoSource source) async {
+  Future<void> _openRecent(
+    BuildContext context,
+    VideoSource source, {
+    ViewMode viewMode = ViewMode.normal,
+  }) async {
     if (_opening) return;
     final picker = sl<NativeVideoPicker>();
     setState(() {
@@ -87,15 +191,37 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
           const SnackBar(content: Text('Не удалось открыть файл. Возможно, доступ истёк.')),
         );
         await _recentService.remove(source.uri);
-        await _loadRecent();
+        await _loadLibraryData();
         return;
       }
       await _recentService.add(source.copyWith(path: fdUrl));
       if (!context.mounted) return;
+
+      final playlist = _recent
+          .map(
+            (r) => MediaVideoEntry(
+              uri: r.uri,
+              name: r.name,
+              folderName: 'Недавние',
+            ),
+          )
+          .toList();
+      final idx = playlist.indexWhere((e) => e.uri == source.uri);
+
       Navigator.push(
         context,
-        MaterialPageRoute(builder: (_) => PlayerScreen(filePath: fdUrl)),
-      ).then((_) => _loadRecent());
+        MaterialPageRoute(
+          builder: (_) => PlayerScreen(
+            filePath: fdUrl,
+            initialViewMode: viewMode,
+            initialUri: source.uri,
+            initialTitle: source.name,
+            initialFolderTitle: 'Недавние',
+            initialPlaylist: playlist,
+            initialIndex: idx,
+          ),
+        ),
+      ).then((_) => _loadLibraryData());
     } catch (e, st) {
       AppLogger.e('Open recent failed: $e\n$st');
       if (context.mounted) {
@@ -110,7 +236,7 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
 
   Future<void> _removeRecent(VideoSource source) async {
     await _recentService.remove(source.uri);
-    await _loadRecent();
+    await _loadLibraryData();
   }
 
   Future<void> _showRecentContextMenu(
@@ -194,14 +320,44 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
           Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    icon: const Icon(Icons.folder_open),
-                    label: const Text('Выбрать видео'),
-                    onPressed: _opening ? null : () => _pick(context),
-                  ),
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                child: Column(
+                  children: [
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.amber,
+                          foregroundColor: Colors.black,
+                        ),
+                        icon: const Icon(Icons.vrpano),
+                        label: const Text(
+                          'Войти в VR-режим (выбор папок и видео)',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                        onPressed: _opening ? null : () => _enterVrMode(context),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            icon: const Icon(Icons.video_file_outlined),
+                            label: const Text('Выбрать видео'),
+                            onPressed: _opening ? null : () => _pick(context),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          icon: const Icon(Icons.create_new_folder_outlined),
+                          label: const Text('+ Папка'),
+                          onPressed: _opening ? null : () => _addFolder(context),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
               if (_loadingRecent)
@@ -209,42 +365,85 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
                   padding: EdgeInsets.all(24),
                   child: CircularProgressIndicator(),
                 )
-              else if (_recent.isNotEmpty) ...[
-                const Padding(
-                  padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Последние',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ),
+              else
                 Expanded(
-                  child: ListView.builder(
-                    itemCount: _recent.length,
-                    itemBuilder: (context, i) {
-                      final v = _recent[i];
-                      return ListTile(
-                        key: ValueKey(v.uri),
-                        leading: const Icon(Icons.play_circle_outline),
-                        title: Text(
-                          v.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                  child: ListView(
+                    children: [
+                      if (_savedFolders.isNotEmpty) ...[
+                        const Padding(
+                          padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+                          child: Text(
+                            'Добавленные папки (доступны в VR)',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ),
-                        subtitle: Text(
-                          _formatDate(v.openedAt),
-                          style: Theme.of(context).textTheme.bodySmall,
+                        for (final f in _savedFolders)
+                          ListTile(
+                            leading: const Icon(
+                              Icons.folder,
+                              color: Colors.amberAccent,
+                            ),
+                            title: Text(
+                              f.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: const Text('Открыть сразу в VR'),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.delete_outline),
+                              tooltip: 'Убрать папку',
+                              onPressed: () => _removeFolder(f),
+                            ),
+                            onTap: () => _enterVrMode(context, initialFolder: f),
+                          ),
+                      ],
+                      if (_recent.isNotEmpty) ...[
+                        const Padding(
+                          padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+                          child: Text(
+                            'Последние',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ),
-                        onTap: () => _openRecent(context, v),
-                        onLongPress: () =>
-                            _showRecentContextMenu(context, v),
-                      );
-                    },
+                        for (final v in _recent)
+                          ListTile(
+                            key: ValueKey(v.uri),
+                            leading: const Icon(Icons.play_circle_outline),
+                            title: Text(
+                              v.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              _formatDate(v.openedAt),
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            trailing: IconButton(
+                              icon: const Icon(
+                                Icons.vrpano_outlined,
+                                color: Colors.amberAccent,
+                              ),
+                              tooltip: 'Открыть сразу в VR',
+                              onPressed: () => _openRecent(
+                                context,
+                                v,
+                                viewMode: ViewMode.vr,
+                              ),
+                            ),
+                            onTap: () => _openRecent(context, v),
+                            onLongPress: () =>
+                                _showRecentContextMenu(context, v),
+                          ),
+                      ],
+                    ],
                   ),
                 ),
-              ],
             ],
           ),
           if (_opening)

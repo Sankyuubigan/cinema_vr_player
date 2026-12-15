@@ -260,6 +260,7 @@ class MediaKitPlayerRepository implements PlayerRepository {
     bool clearOpeningStage = false,
     bool clearError = false,
     bool clearDecodeWarning = false,
+    bool clearVideoMeta = false,
   }) {
     _current = _current.copyWith(
       isPlaying: isPlaying,
@@ -279,6 +280,7 @@ class MediaKitPlayerRepository implements PlayerRepository {
       clearOpeningStage: clearOpeningStage,
       clearError: clearError,
       clearDecodeWarning: clearDecodeWarning,
+      clearVideoMeta: clearVideoMeta,
     );
     if (!_statusController.isClosed) _statusController.add(_current);
   }
@@ -291,17 +293,33 @@ class MediaKitPlayerRepository implements PlayerRepository {
 
   @override
   Future<void> open(String path) async {
+    final hadMedia = _currentPath != null;
+    if (hadMedia) {
+      try {
+        await _player.stop();
+      } catch (e) {
+        AppLogger.w('player.stop before switch warning: $e');
+      }
+      if (_disposed) return;
+    }
+
     _currentPath = path;
     _openStart = DateTime.now();
     _firstFrameLogged = false;
     _firstFrameSignaled = false;
     _firstFrameShown = false;
     _emit(
+      isPlaying: false,
+      position: Duration.zero,
+      duration: Duration.zero,
+      isBuffering: false,
       isOpening: true,
       hasFirstFrame: false,
+      hardwareAccelerated: true,
       openingStage: 'Инициализация видеовыхода…',
       clearError: true,
       clearDecodeWarning: true,
+      clearVideoMeta: true,
     );
 
     final sw = Stopwatch()..start();

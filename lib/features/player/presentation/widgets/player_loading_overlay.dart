@@ -23,9 +23,16 @@ class PlayerLoadingOverlay extends StatelessWidget {
     return BlocBuilder<PlayerCubit, PlayerState>(
       bloc: cubit,
       builder: (context, state) {
+        if (state.filePath == null && !state.isSwitchingVideo) {
+          return const SizedBox.shrink();
+        }
+        if (state.vrBrowserOpen && !state.isSwitchingVideo) {
+          return const SizedBox.shrink();
+        }
+
         final s = state.status;
-        if (s.error != null) {
-          return Center(
+        if (s.error != null && !state.isSwitchingVideo) {
+          final box = Center(
             child: Container(
               constraints: BoxConstraints(maxWidth: compact ? 260 : 380),
               margin: const EdgeInsets.all(16),
@@ -76,14 +83,18 @@ class PlayerLoadingOverlay extends StatelessWidget {
               ),
             ),
           );
+          return compact ? IgnorePointer(child: box) : box;
         }
 
-        final showLoading = s.isOpening || s.isBuffering || !s.hasFirstFrame;
+        final showLoading =
+            state.isSwitchingVideo || s.isOpening || s.isBuffering || !s.hasFirstFrame;
         if (!showLoading) return const SizedBox.shrink();
 
-        final label = s.isOpening || !s.hasFirstFrame
-            ? (s.openingStage ?? 'Открытие видео…')
-            : 'Буферизация…';
+        final label = state.isSwitchingVideo
+            ? 'Переключение видео…'
+            : (s.isOpening || !s.hasFirstFrame
+                ? (s.openingStage ?? 'Открытие видео…')
+                : 'Буферизация…');
 
         return IgnorePointer(
           child: Center(
