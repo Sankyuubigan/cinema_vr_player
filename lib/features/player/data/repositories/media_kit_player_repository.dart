@@ -46,8 +46,13 @@ class MediaKitPlayerRepository implements PlayerRepository {
     _buildEngine();
   }
 
-  /// (Re)create the player + video controller using [PlaybackSettings.scale]
-  /// and Android's default hardware acceleration (`vo=gpu`, `hwdec=auto-safe`).
+  /// (Re)create the player + video controller using [PlaybackSettings.scale].
+  ///
+  /// `hwdec` is forced to the zero-copy MediaCodec path on Android: mpv 0.36's
+  /// `auto-safe` never selects it (the `mediacodec` entry is not whitelisted)
+  /// and falls back to `mediacodec-copy`, which decodes in hardware but then
+  /// copies every frame through system memory. On Snapdragon 835 that caps
+  /// 4K@30/60 at ~5–25 fps, while zero-copy plays the same files in realtime.
   void _buildEngine() {
     _player = Player(
       configuration: const PlayerConfiguration(
@@ -71,6 +76,7 @@ class MediaKitPlayerRepository implements PlayerRepository {
       _player,
       configuration: VideoControllerConfiguration(
         enableHardwareAcceleration: true,
+        hwdec: Platform.isAndroid ? 'mediacodec,mediacodec-copy' : null,
         scale: _settings.scale,
       ),
     );
