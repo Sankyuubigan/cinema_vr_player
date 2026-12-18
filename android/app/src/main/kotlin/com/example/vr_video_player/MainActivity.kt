@@ -25,16 +25,19 @@ import android.provider.Settings
 import androidx.annotation.RequiresApi
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import androidx.core.content.FileProvider
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
     private val fds = ConcurrentHashMap<Int, ParcelFileDescriptor>()
     private val ioExecutor = Executors.newCachedThreadPool()
+    private val cutterThumbExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pickerResult: MethodChannel.Result? = null
     private var treePickerResult: MethodChannel.Result? = null
@@ -43,6 +46,10 @@ class MainActivity : FlutterActivity() {
     private var pendingDeleteRetryUri: Uri? = null
     private var pendingDeleteRawForPerm: String? = null
     private var deletePermResult: MethodChannel.Result? = null
+    private var savePickerResult: MethodChannel.Result? = null
+    private var cutterProgressSink: EventChannel.EventSink? = null
+    private val exportInProgress = AtomicBoolean(false)
+    private val exportCancelled = AtomicBoolean(false)
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -224,6 +231,144 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // Lossless video cutter channels (session metadata, keyframe thumbs, remux export).
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, CUTTER_PROGRESS_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    cutterProgressSink = events
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    cutterProgressSink = null
+                }
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CUTTER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "openSession" -> {
+                        val uri = call.argument<String>("uri")
+                        if (uri.isNullOrBlank()) {
+                            result.error("NO_URI", "uri is null", null)
+                            return@setMethodCallHandler
+                        }
+                        ioExecutor.execute {
+                            try {
+                                val data = VideoCutterHelper.openSession(this, uri)
+                                mainHandler.post { result.success(data) }
+                            } catch (e: Exception) {
+                                mainHandler.post {
+                                    result.error("CUTTER_OPEN", e.message ?: "Не удалось открыть видео", null)
+                                }
+                            }
+                        }
+                    }
+                    "getThumbnail" -> {
+                        val sessionId = call.argument<Int>("sessionId")
+                        val timeUs = call.argument<Number>("timeUs")?.toLong()
+                        val maxWidth = call.argument<Int>("maxWidth") ?: 360
+                        val maxHeight = call.argument<Int>("maxHeight") ?: 202
+                        if (sessionId == null || timeUs == null) {
+                            result.error("BAD_ARGS", "sessionId or timeUs missing", null)
+                            return@setMethodCallHandler
+                        }
+                        cutterThumbExecutor.execute {
+                            val bytes = VideoCutterHelper.getThumbnail(
+                                sessionId,
+                                timeUs,
+                                maxWidth,
+                                maxHeight,
+                            )
+                            mainHandler.post { result.success(bytes) }
+                        }
+                    }
+                    "closeSession" -> {
+                        val sessionId = call.argument<Int>("sessionId")
+                        if (sessionId != null) {
+                            cutterThumbExecutor.execute {
+                                VideoCutterHelper.closeSession(sessionId)
+                            }
+                        }
+                        result.success(null)
+                    }
+                    "pickSaveUri" -> {
+                        val suggestedName = call.argument<String>("suggestedName") ?: "video_cut.mp4"
+                        val mimeType = call.argument<String>("mimeType") ?: "video/mp4"
+                        savePickerResult?.success(null)
+                        savePickerResult = result
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = mimeType
+                            putExtra(Intent.EXTRA_TITLE, suggestedName)
+                            addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                            )
+                        }
+                        try {
+                            startActivityForResult(intent, CREATE_REQUEST_CODE)
+                        } catch (e: Exception) {
+                            savePickerResult = null
+                            result.error("NO_SAVE_PICKER", e.message, null)
+                        }
+                    }
+                    "exportCutVideo" -> {
+                        val uri = call.argument<String>("uri")
+                        val outputUri = call.argument<String>("outputUri")
+                        val rawSegs = call.argument<List<Map<String, Any>>>("keepSegments")
+                        val includeAudio = call.argument<Boolean>("includeAudio") ?: true
+                        if (uri.isNullOrBlank() || outputUri.isNullOrBlank() || rawSegs == null) {
+                            result.error("BAD_ARGS", "Отсутствуют параметры экспорта", null)
+                            return@setMethodCallHandler
+                        }
+                        if (!exportInProgress.compareAndSet(false, true)) {
+                            result.error("EXPORT_BUSY", "Экспорт уже выполняется", null)
+                            return@setMethodCallHandler
+                        }
+                        exportCancelled.set(false)
+                        val segments = rawSegs.mapNotNull { m ->
+                            val start = (m["startUs"] as? Number)?.toLong() ?: return@mapNotNull null
+                            val end = (m["endUs"] as? Number)?.toLong() ?: return@mapNotNull null
+                            val toEnd = (m["isToEnd"] as? Boolean) ?: false
+                            VideoCutterHelper.KeepSegment(start, end, toEnd)
+                        }
+                        ioExecutor.execute {
+                            try {
+                                val bytes = VideoCutterHelper.exportCutVideo(
+                                    context = this,
+                                    sourceUriStr = uri,
+                                    outputUriStr = outputUri,
+                                    keepSegments = segments,
+                                    includeAudio = includeAudio,
+                                    isCancelled = exportCancelled,
+                                    onProgress = { progress, stage ->
+                                        mainHandler.post {
+                                            cutterProgressSink?.success(
+                                                mapOf("progress" to progress, "stage" to stage),
+                                            )
+                                        }
+                                    },
+                                )
+                                mainHandler.post { result.success(bytes) }
+                            } catch (e: Exception) {
+                                val code = if (exportCancelled.get()) "EXPORT_CANCELLED" else "EXPORT_FAILED"
+                                mainHandler.post {
+                                    result.error(code, e.message ?: "Ошибка сохранения видео", null)
+                                }
+                            } finally {
+                                exportInProgress.set(false)
+                            }
+                        }
+                    }
+                    "cancelExport" -> {
+                        exportCancelled.set(true)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     private fun requestVideoPermission(result: MethodChannel.Result) {
@@ -398,6 +543,36 @@ class MainActivity : FlutterActivity() {
                 }
             } else {
                 callback.success(true)
+            }
+            return
+        }
+
+        if (requestCode == CREATE_REQUEST_CODE) {
+            val callback = savePickerResult
+            savePickerResult = null
+            if (callback == null) return
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                callback.success(null)
+                return
+            }
+            val uri = data.data
+            if (uri == null) {
+                callback.success(null)
+                return
+            }
+            ioExecutor.execute {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                } catch (_: Exception) {
+                }
+                val name = queryDisplayName(uri)
+                mainHandler.post {
+                    callback.success(mapOf("uri" to uri.toString(), "name" to name))
+                }
             }
         }
     }
@@ -729,6 +904,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        exportCancelled.set(true)
+        VideoCutterHelper.closeAllSessions()
         for (pfd in fds.values) {
             try {
                 pfd.close()
@@ -736,6 +913,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         fds.clear()
+        cutterThumbExecutor.shutdownNow()
         ioExecutor.shutdown()
         super.onDestroy()
     }
@@ -854,10 +1032,13 @@ class MainActivity : FlutterActivity() {
         private const val DISPLAY_CHANNEL = "com.vrplayer/display"
         private const val INSTALLER_CHANNEL = "com.vrplayer/installer"
         private const val LIBRARY_CHANNEL = "com.vrplayer/library"
+        private const val CUTTER_CHANNEL = "com.vrplayer/cutter"
+        private const val CUTTER_PROGRESS_CHANNEL = "com.vrplayer/cutter_progress"
         private const val PICK_REQUEST_CODE = 7351
         private const val TREE_PICK_REQUEST_CODE = 7352
         private const val PERMISSION_REQUEST_CODE = 7353
         private const val DELETE_REQUEST_CODE = 7354
         private const val DELETE_PERMISSION_REQUEST_CODE = 7355
+        private const val CREATE_REQUEST_CODE = 7356
     }
 }

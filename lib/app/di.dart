@@ -10,6 +10,8 @@ import '../features/player/domain/repositories/decoder_repository.dart';
 import '../features/player/domain/repositories/player_repository.dart';
 import '../features/recent/data/playback_progress_service.dart';
 import '../features/recent/data/recent_videos_service.dart';
+import '../features/video_cutter/data/repositories/native_video_cutter_repository.dart';
+import '../features/video_cutter/domain/repositories/video_cutter_repository.dart';
 import '../features/vr_calibration/data/repositories/vr_calibration_repository_impl.dart';
 import '../features/vr_calibration/domain/repositories/vr_calibration_repository.dart';
 import '../features/vr_calibration/presentation/cubit/vr_calibration_cubit.dart';
@@ -43,5 +45,8 @@ void configureDependencies() {
   );
   sl.registerLazySingleton<VrCalibrationCubit>(
     () => VrCalibrationCubit(sl<VrCalibrationRepository>()),
+  );
+  sl.registerLazySingleton<VideoCutterRepository>(
+    () => NativeVideoCutterRepository(),
   );
 }

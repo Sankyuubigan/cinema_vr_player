@@ -11,6 +11,7 @@ import '../../player/presentation/decoder_info_screen.dart';
 import '../../player/presentation/player_screen.dart';
 import '../../player/presentation/settings/settings_screen.dart';
 import '../../recent/data/recent_videos_service.dart';
+import '../../video_cutter/presentation/video_cutter_screen.dart';
 
 /// Entry screen: pick a local video file or reopen a recent one.
 class FileExplorerScreen extends StatefulWidget {
@@ -234,6 +235,94 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
     }
   }
 
+  Future<void> _openCutterPicker(BuildContext context) async {
+    if (_opening) return;
+    final picker = sl<NativeVideoPicker>();
+    setState(() {
+      _opening = true;
+      _openingMessage = 'Выбор видео для обрезки…';
+    });
+    try {
+      final source = await picker.pick();
+      if (!context.mounted) return;
+      if (source == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Файл не выбран или нет доступа.')),
+        );
+        return;
+      }
+      setState(() => _openingMessage = 'Открытие обрезчика для «${source.name}»…');
+      await _recentService.add(source);
+      if (!context.mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => VideoCutterScreen(
+            filePath: source.path,
+            uri: source.uri,
+            title: source.name,
+          ),
+        ),
+      );
+      await _loadLibraryData();
+    } catch (e, st) {
+      AppLogger.e('Open cutter picker failed: $e\n$st');
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка открытия обрезчика: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  Future<void> _openCutterForRecent(
+    BuildContext context,
+    VideoSource source,
+  ) async {
+    if (_opening) return;
+    final picker = sl<NativeVideoPicker>();
+    setState(() {
+      _opening = true;
+      _openingMessage = 'Открытие «${source.name}» в обрезчике…';
+    });
+    try {
+      final fdUrl = await picker.openFromUri(source.uri);
+      if (!context.mounted) return;
+      if (fdUrl == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Не удалось открыть файл. Возможно, доступ истёк.'),
+          ),
+        );
+        await _recentService.remove(source.uri);
+        await _loadLibraryData();
+        return;
+      }
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => VideoCutterScreen(
+            filePath: fdUrl,
+            uri: source.uri,
+            title: source.name,
+          ),
+        ),
+      );
+      await _loadLibraryData();
+    } catch (e, st) {
+      AppLogger.e('Open cutter recent failed: $e\n$st');
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка открытия файла: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
   Future<void> _removeRecent(VideoSource source) async {
     await _recentService.remove(source.uri);
     await _loadLibraryData();
@@ -243,7 +332,7 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
     BuildContext context,
     VideoSource source,
   ) async {
-    final confirmed = await showModalBottomSheet<bool>(
+    final action = await showModalBottomSheet<String>(
       context: context,
       builder: (sheetCtx) => SafeArea(
         child: Column(
@@ -268,20 +357,28 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
             ),
             const Divider(height: 1),
             ListTile(
+              leading: const Icon(Icons.content_cut, color: Colors.amberAccent),
+              title: const Text('Обрезать без перекодирования'),
+              onTap: () => Navigator.pop(sheetCtx, 'cut'),
+            ),
+            ListTile(
               leading: const Icon(Icons.delete_outline, color: Colors.red),
               title: const Text('Удалить из недавних'),
-              onTap: () => Navigator.pop(sheetCtx, true),
+              onTap: () => Navigator.pop(sheetCtx, 'remove'),
             ),
             ListTile(
               leading: const Icon(Icons.cancel_outlined),
               title: const Text('Отмена'),
-              onTap: () => Navigator.pop(sheetCtx, false),
+              onTap: () => Navigator.pop(sheetCtx, 'cancel'),
             ),
           ],
         ),
       ),
     );
-    if (confirmed == true) {
+    if (!context.mounted) return;
+    if (action == 'cut') {
+      await _openCutterForRecent(context, source);
+    } else if (action == 'remove') {
       await _removeRecent(source);
     }
   }
@@ -348,6 +445,13 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
                             label: const Text('Выбрать видео'),
                             onPressed: _opening ? null : () => _pick(context),
                           ),
+                        ),
+                        const SizedBox(width: 8),
+                        ElevatedButton.icon(
+                          icon: const Icon(Icons.content_cut),
+                          label: const Text('Обрезчик'),
+                          onPressed:
+                              _opening ? null : () => _openCutterPicker(context),
                         ),
                         const SizedBox(width: 8),
                         ElevatedButton.icon(
@@ -424,17 +528,29 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
                               _formatDate(v.openedAt),
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
-                            trailing: IconButton(
-                              icon: const Icon(
-                                Icons.vrpano_outlined,
-                                color: Colors.amberAccent,
-                              ),
-                              tooltip: 'Открыть сразу в VR',
-                              onPressed: () => _openRecent(
-                                context,
-                                v,
-                                viewMode: ViewMode.vr,
-                              ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(Icons.content_cut),
+                                  tooltip: 'Обрезать видео',
+                                  onPressed: _opening
+                                      ? null
+                                      : () => _openCutterForRecent(context, v),
+                                ),
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.vrpano_outlined,
+                                    color: Colors.amberAccent,
+                                  ),
+                                  tooltip: 'Открыть сразу в VR',
+                                  onPressed: () => _openRecent(
+                                    context,
+                                    v,
+                                    viewMode: ViewMode.vr,
+                                  ),
+                                ),
+                              ],
                             ),
                             onTap: () => _openRecent(context, v),
                             onLongPress: () =>

@@ -791,6 +791,7 @@ class _VrViewState extends State<VrView> {
                                 showDeleteConfirm ||
                                 !onVideo ||
                                 gaze.hasFocus;
+                            return AnimatedOpacity(
                               opacity: visible ? 1.0 : 0.0,
                               duration: const Duration(milliseconds: 120),
                               child: _Reticle(active: gaze.hasFocus),
