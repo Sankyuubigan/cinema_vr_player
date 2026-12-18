@@ -2,6 +2,10 @@ class AppConstants {
   // Gaze dwell time before an action fires (milliseconds).
   static const int gazeDwellMs = 1300;
 
+  // Extended gaze dwell times to prevent accidental seek or file deletion.
+  static const int gazeSeekDwellMs = 2200;
+  static const int gazeDeleteConfirmDwellMs = 2000;
+
   // Number of folder/file cards shown per page inside the VR browser.
   static const int vrBrowserPageSize = 4;
 

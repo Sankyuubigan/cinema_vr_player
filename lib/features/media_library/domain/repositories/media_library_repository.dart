@@ -23,4 +23,6 @@ abstract class MediaLibraryRepository {
     String treeUri, {
     String? documentId,
   });
+
+  Future<bool> deleteVideo(String uri);
 }

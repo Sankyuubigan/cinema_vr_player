@@ -2,21 +2,27 @@ package com.example.vr_video_player
 
 import android.Manifest
 import android.app.Activity
+import android.app.RecoverableSecurityException
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.provider.Settings
+import androidx.annotation.RequiresApi
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -33,6 +39,10 @@ class MainActivity : FlutterActivity() {
     private var pickerResult: MethodChannel.Result? = null
     private var treePickerResult: MethodChannel.Result? = null
     private var permissionResult: MethodChannel.Result? = null
+    private var deleteResult: MethodChannel.Result? = null
+    private var pendingDeleteRetryUri: Uri? = null
+    private var pendingDeleteRawForPerm: String? = null
+    private var deletePermResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -61,6 +71,11 @@ class MainActivity : FlutterActivity() {
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE)
                             type = "video/*"
+                            addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                            )
                         }
                         try {
                             startActivityForResult(intent, PICK_REQUEST_CODE)
@@ -154,6 +169,7 @@ class MainActivity : FlutterActivity() {
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                             addFlags(
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                             )
                         }
@@ -197,6 +213,14 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(null)
                     }
+                    "deleteVideo" -> {
+                        val uriStr = call.argument<String>("uri")
+                        if (uriStr.isNullOrBlank()) {
+                            result.error("NO_URI", "uri is null", null)
+                            return@setMethodCallHandler
+                        }
+                        deleteVideo(uriStr, result, allowPermissionPrompt = true)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -227,10 +251,30 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != PERMISSION_REQUEST_CODE) return
-        val callback = permissionResult
-        permissionResult = null
-        callback?.success(MediaLibraryHelper.hasVideoPermission(this))
+        if (requestCode == PERMISSION_REQUEST_CODE) {
+            val callback = permissionResult
+            permissionResult = null
+            callback?.success(MediaLibraryHelper.hasVideoPermission(this))
+            return
+        }
+        if (requestCode == DELETE_PERMISSION_REQUEST_CODE) {
+            val callback = deletePermResult
+            val rawUri = pendingDeleteRawForPerm
+            deletePermResult = null
+            pendingDeleteRawForPerm = null
+            if (callback == null || rawUri == null) return
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                deleteVideo(rawUri, callback, allowPermissionPrompt = false)
+            } else {
+                callback.error(
+                    "DELETE_PERMISSION",
+                    "Нет разрешения на изменение и удаление файлов.",
+                    null,
+                )
+            }
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -251,10 +295,19 @@ class MainActivity : FlutterActivity() {
             ioExecutor.execute {
                 try {
                     contentResolver.takePersistableUriPermission(
-                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                     )
                 } catch (_: Exception) {
-                    // Session grant from ACTION_OPEN_DOCUMENT is sufficient for playback.
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    } catch (_: Exception) {
+                        // Session grant from ACTION_OPEN_DOCUMENT is sufficient for playback.
+                    }
                 }
                 val name = queryDisplayName(uri)
                 mainHandler.post {
@@ -280,9 +333,18 @@ class MainActivity : FlutterActivity() {
             ioExecutor.execute {
                 try {
                     contentResolver.takePersistableUriPermission(
-                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                     )
                 } catch (_: Exception) {
+                    try {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                        )
+                    } catch (_: Exception) {
+                    }
                 }
                 val docId = DocumentsContract.getTreeDocumentId(uri)
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(uri, docId)
@@ -305,6 +367,323 @@ class MainActivity : FlutterActivity() {
                         )
                     )
                 }
+            }
+            return
+        }
+
+        if (requestCode == DELETE_REQUEST_CODE) {
+            val callback = deleteResult
+            val retryUri = pendingDeleteRetryUri
+            deleteResult = null
+            pendingDeleteRetryUri = null
+            if (callback == null) return
+            if (resultCode != Activity.RESULT_OK) {
+                callback.success(false)
+                return
+            }
+            if (retryUri != null) {
+                ioExecutor.execute {
+                    try {
+                        val rows = contentResolver.delete(retryUri, null, null)
+                        mainHandler.post { callback.success(rows > 0) }
+                    } catch (e: Exception) {
+                        mainHandler.post {
+                            callback.error(
+                                "DELETE_FAILED",
+                                e.message ?: "Не удалось удалить файл",
+                                null,
+                            )
+                        }
+                    }
+                }
+            } else {
+                callback.success(true)
+            }
+        }
+    }
+
+    private fun deleteVideo(
+        uriStr: String,
+        result: MethodChannel.Result,
+        allowPermissionPrompt: Boolean,
+    ) {
+        ioExecutor.execute {
+            try {
+                if (uriStr.startsWith("/") || uriStr.startsWith("file://")) {
+                    val filePath = if (uriStr.startsWith("file://")) {
+                        Uri.parse(uriStr).path
+                    } else {
+                        uriStr
+                    }
+                    if (filePath.isNullOrBlank()) {
+                        mainHandler.post { result.error("NO_PATH", "Пустой путь файла", null) }
+                        return@execute
+                    }
+                    deleteLocalFile(File(filePath), uriStr, result, allowPermissionPrompt)
+                    return@execute
+                }
+
+                val uri = Uri.parse(uriStr)
+                if (DocumentsContract.isDocumentUri(this, uri)) {
+                    try {
+                        if (DocumentsContract.deleteDocument(contentResolver, uri)) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                try {
+                                    getMediaStoreUriQ(uri)?.let { mediaUri ->
+                                        contentResolver.delete(mediaUri, null, null)
+                                    }
+                                } catch (_: Exception) {
+                                }
+                            }
+                            mainHandler.post { result.success(true) }
+                            return@execute
+                        }
+                    } catch (_: Exception) {
+                        // Fall through to MediaStore / legacy File deletion below.
+                    }
+
+                    val resolvedMedia = resolveDocumentToMediaUri(uri)
+                    if (resolvedMedia != null) {
+                        deleteMediaStoreUri(resolvedMedia, uriStr, result, allowPermissionPrompt)
+                        return@execute
+                    }
+
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                        uri.authority == "com.android.externalstorage.documents"
+                    ) {
+                        val docId = DocumentsContract.getDocumentId(uri)
+                        if (docId.startsWith("primary:")) {
+                            @Suppress("DEPRECATION")
+                            val base = Environment.getExternalStorageDirectory()
+                            val file = File(base, docId.substringAfter("primary:"))
+                            deleteLocalFile(file, uriStr, result, allowPermissionPrompt)
+                            return@execute
+                        }
+                    }
+
+                    mainHandler.post {
+                        result.error(
+                            "DELETE_DENIED",
+                            "Нет прав на удаление файла в этой папке. Переподключите папку через «+ Папка».",
+                            null,
+                        )
+                    }
+                    return@execute
+                }
+
+                deleteMediaStoreUri(uri, uriStr, result, allowPermissionPrompt)
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error("DELETE_FAILED", e.message ?: "Ошибка удаления файла", null)
+                }
+            }
+        }
+    }
+
+    private fun deleteLocalFile(
+        file: File,
+        rawUri: String,
+        result: MethodChannel.Result,
+        allowPermissionPrompt: Boolean,
+    ) {
+        if (!file.exists()) {
+            mainHandler.post { result.error("NOT_FOUND", "Файл не найден на устройстве", null) }
+            return
+        }
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.M..Build.VERSION_CODES.Q &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            if (allowPermissionPrompt) {
+                requestWritePermissionForDelete(rawUri, result)
+            } else {
+                mainHandler.post {
+                    result.error("DELETE_PERMISSION", "Нет разрешения на удаление файла", null)
+                }
+            }
+            return
+        }
+        val deleted = file.delete()
+        if (deleted) {
+            try {
+                @Suppress("DEPRECATION")
+                contentResolver.delete(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    "${MediaStore.Video.Media.DATA} = ?",
+                    arrayOf(file.absolutePath),
+                )
+            } catch (_: Exception) {
+            }
+            mainHandler.post { result.success(true) }
+        } else {
+            mainHandler.post { result.error("DELETE_FAILED", "Не удалось удалить файл", null) }
+        }
+    }
+
+    private fun resolveDocumentToMediaUri(uri: Uri): Uri? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val mediaUri = getMediaStoreUriQ(uri)
+                if (mediaUri != null) return mediaUri
+            } catch (_: Exception) {
+            }
+        }
+        if (uri.authority == "com.android.providers.media.documents") {
+            try {
+                val docId = DocumentsContract.getDocumentId(uri)
+                if (docId.startsWith("video:")) {
+                    val id = docId.substringAfter("video:").toLongOrNull()
+                    if (id != null) {
+                        return ContentUris.withAppendedId(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                            id,
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun deleteMediaStoreUri(
+        targetUri: Uri,
+        rawUri: String,
+        result: MethodChannel.Result,
+        allowPermissionPrompt: Boolean,
+    ) {
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.M..Build.VERSION_CODES.Q &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            if (allowPermissionPrompt) {
+                requestWritePermissionForDelete(rawUri, result)
+                return
+            }
+        }
+
+        try {
+            val rows = contentResolver.delete(targetUri, null, null)
+            if (rows > 0) {
+                mainHandler.post { result.success(true) }
+                return
+            }
+        } catch (sec: SecurityException) {
+            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
+                launchRecoverableDeleteQ(sec, targetUri, result)
+            ) {
+                return
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                mainHandler.post {
+                    result.error(
+                        "DELETE_SECURITY",
+                        sec.message ?: "Нет прав на удаление файла",
+                        null,
+                    )
+                }
+                return
+            }
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                mainHandler.post {
+                    result.error("DELETE_FAILED", e.message ?: "Ошибка удаления файла", null)
+                }
+                return
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            launchSystemDeleteRequestR(targetUri, result)
+        } else {
+            mainHandler.post {
+                result.error("DELETE_FAILED", "Не удалось удалить файл", null)
+            }
+        }
+    }
+
+    private fun requestWritePermissionForDelete(
+        rawUri: String,
+        result: MethodChannel.Result,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            mainHandler.post { result.error("DELETE_PERMISSION", "Нет прав записи", null) }
+            return
+        }
+        mainHandler.post {
+            deletePermResult?.error("CANCELLED", "Новый запрос разрешения", null)
+            deletePermResult = result
+            pendingDeleteRawForPerm = rawUri
+            requestPermissions(
+                arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                DELETE_PERMISSION_REQUEST_CODE,
+            )
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun getMediaStoreUriQ(docUri: Uri): Uri? =
+        MediaStore.getMediaUri(this, docUri)
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun launchRecoverableDeleteQ(
+        sec: SecurityException,
+        targetUri: Uri,
+        result: MethodChannel.Result,
+    ): Boolean {
+        if (sec !is RecoverableSecurityException) return false
+        mainHandler.post {
+            try {
+                deleteResult?.error("CANCELLED", "Новый запрос удаления", null)
+                deleteResult = result
+                pendingDeleteRetryUri = targetUri
+                startIntentSenderForResult(
+                    sec.userAction.actionIntent.intentSender,
+                    DELETE_REQUEST_CODE,
+                    null,
+                    0,
+                    0,
+                    0,
+                )
+            } catch (e: Exception) {
+                deleteResult = null
+                pendingDeleteRetryUri = null
+                result.error("DELETE_INTENT_FAILED", e.message, null)
+            }
+        }
+        return true
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun launchSystemDeleteRequestR(
+        targetUri: Uri,
+        result: MethodChannel.Result,
+    ) {
+        mainHandler.post {
+            try {
+                val pendingIntent = MediaStore.createDeleteRequest(
+                    contentResolver,
+                    listOf(targetUri),
+                )
+                deleteResult?.error("CANCELLED", "Новый запрос удаления", null)
+                deleteResult = result
+                pendingDeleteRetryUri = null
+                startIntentSenderForResult(
+                    pendingIntent.intentSender,
+                    DELETE_REQUEST_CODE,
+                    null,
+                    0,
+                    0,
+                    0,
+                )
+            } catch (e: Exception) {
+                deleteResult = null
+                pendingDeleteRetryUri = null
+                result.error(
+                    "DELETE_REQUEST_FAILED",
+                    e.message ?: "Не удалось запросить удаление файла",
+                    null,
+                )
             }
         }
     }
@@ -478,5 +857,7 @@ class MainActivity : FlutterActivity() {
         private const val PICK_REQUEST_CODE = 7351
         private const val TREE_PICK_REQUEST_CODE = 7352
         private const val PERMISSION_REQUEST_CODE = 7353
+        private const val DELETE_REQUEST_CODE = 7354
+        private const val DELETE_PERMISSION_REQUEST_CODE = 7355
     }
 }

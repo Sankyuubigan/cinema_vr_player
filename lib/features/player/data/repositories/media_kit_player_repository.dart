@@ -36,6 +36,9 @@ class MediaKitPlayerRepository implements PlayerRepository {
   bool _firstFrameSignaled = false;
   bool _firstFrameShown = false;
   bool _disposed = false;
+  Duration? _pendingResumePosition;
+  bool _resumeSeekIssued = false;
+  Timer? _resumeFallbackTimer;
 
   String _sinceOpen() {
     if (_openStart == null) return '?';
@@ -93,6 +96,8 @@ class MediaKitPlayerRepository implements PlayerRepository {
   }
 
   Future<void> _disposeEngine() async {
+    _resumeFallbackTimer?.cancel();
+    _resumeFallbackTimer = null;
     for (final sub in _subs) {
       await sub.cancel();
     }
@@ -123,6 +128,45 @@ class MediaKitPlayerRepository implements PlayerRepository {
       isOpening: false,
       clearOpeningStage: true,
     );
+    if (_pendingResumePosition != null && !_resumeSeekIssued) {
+      _resumeFallbackTimer?.cancel();
+      _resumeFallbackTimer = Timer(
+        const Duration(milliseconds: 550),
+        _maybeApplyFallbackResume,
+      );
+    }
+  }
+
+  void _maybeApplyFallbackResume() {
+    final target = _pendingResumePosition;
+    if (target == null || _disposed || _resumeSeekIssued) return;
+    final dur = _current.duration;
+    if (dur <= Duration.zero) return;
+    if (target >= dur - const Duration(seconds: 2)) {
+      _pendingResumePosition = null;
+      return;
+    }
+    final pos = _current.position;
+    if ((pos - target).abs() <= const Duration(seconds: 3)) {
+      _pendingResumePosition = null;
+      return;
+    }
+    if (_firstFrameShown &&
+        (pos > const Duration(milliseconds: 250) ||
+            (_openStart != null &&
+                DateTime.now().difference(_openStart!) >
+                    const Duration(milliseconds: 1000)))) {
+      _resumeSeekIssued = true;
+      _pendingResumePosition = null;
+      _resumeFallbackTimer?.cancel();
+      _resumeFallbackTimer = null;
+      AppLogger.i('Applying fallback resume seek to ${target.inSeconds}s');
+      unawaited(
+        _player.seek(target).catchError((Object e, StackTrace st) {
+          AppLogger.w('Fallback resume seek warning: $e');
+        }),
+      );
+    }
   }
 
   void _wire() {
@@ -145,9 +189,19 @@ class MediaKitPlayerRepository implements PlayerRepository {
                 v.inMilliseconds >= 400)) {
           _markFirstFrame();
         }
+        if (_pendingResumePosition != null) {
+          _maybeApplyFallbackResume();
+        }
       }),
     );
-    _subs.add(_player.stream.duration.listen((v) => _emit(duration: v)));
+    _subs.add(
+      _player.stream.duration.listen((v) {
+        _emit(duration: v);
+        if (v > Duration.zero && _pendingResumePosition != null) {
+          _maybeApplyFallbackResume();
+        }
+      }),
+    );
     _subs.add(
       _player.stream.buffering.listen((v) {
         _emit(isBuffering: v);
@@ -298,8 +352,10 @@ class MediaKitPlayerRepository implements PlayerRepository {
   Stream<PlayerStatus> get status => _statusController.stream;
 
   @override
-  Future<void> open(String path) async {
+  Future<void> open(String path, {Duration? startPosition}) async {
     final hadMedia = _currentPath != null;
+    _resumeFallbackTimer?.cancel();
+    _resumeFallbackTimer = null;
     if (hadMedia) {
       try {
         await _player.stop();
@@ -314,6 +370,11 @@ class MediaKitPlayerRepository implements PlayerRepository {
     _firstFrameLogged = false;
     _firstFrameSignaled = false;
     _firstFrameShown = false;
+    _resumeSeekIssued = false;
+    _pendingResumePosition =
+        (startPosition != null && startPosition >= const Duration(seconds: 2))
+            ? startPosition
+            : null;
     _emit(
       isPlaying: false,
       position: Duration.zero,
@@ -388,8 +449,11 @@ class MediaKitPlayerRepository implements PlayerRepository {
       );
 
       _emit(openingStage: 'Открытие файла…');
-      await _player.open(Media(path));
-      AppLogger.i('OPEN player.open() returned in ${sw.elapsedMilliseconds} ms');
+      await _player.open(Media(path, start: _pendingResumePosition));
+      AppLogger.i(
+        'OPEN player.open() returned in ${sw.elapsedMilliseconds} ms'
+        '${_pendingResumePosition != null ? ' (start=${_pendingResumePosition!.inSeconds}s)' : ''}',
+      );
       if (!_disposed && !_firstFrameShown && _current.isOpening) {
         _emit(openingStage: 'Подготовка декодера…');
       }
@@ -418,11 +482,12 @@ class MediaKitPlayerRepository implements PlayerRepository {
 
     if (path != null) {
       try {
-        await open(path);
+        await open(
+          path,
+          startPosition:
+              resumePosition >= const Duration(seconds: 2) ? resumePosition : null,
+        );
         await setVolume(savedVolume);
-        if (resumePosition > const Duration(seconds: 1)) {
-          await seek(resumePosition);
-        }
         if (!wasPlaying) {
           await pause();
         }
@@ -430,6 +495,34 @@ class MediaKitPlayerRepository implements PlayerRepository {
       } catch (e, st) {
         AppLogger.e('Reopen after res change FAILED: $e\n$st');
       }
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    _resumeFallbackTimer?.cancel();
+    _resumeFallbackTimer = null;
+    _pendingResumePosition = null;
+    _resumeSeekIssued = false;
+    _currentPath = null;
+    try {
+      await _player.stop();
+    } catch (e, st) {
+      AppLogger.w('player.stop failed: $e\n$st');
+    }
+    if (!_disposed) {
+      _emit(
+        isPlaying: false,
+        position: Duration.zero,
+        duration: Duration.zero,
+        isBuffering: false,
+        isOpening: false,
+        hasFirstFrame: false,
+        clearOpeningStage: true,
+        clearError: true,
+        clearDecodeWarning: true,
+        clearVideoMeta: true,
+      );
     }
   }
 
@@ -443,7 +536,13 @@ class MediaKitPlayerRepository implements PlayerRepository {
   Future<void> playOrPause() => _player.playOrPause();
 
   @override
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) {
+    _resumeFallbackTimer?.cancel();
+    _resumeFallbackTimer = null;
+    _pendingResumePosition = null;
+    _resumeSeekIssued = true;
+    return _player.seek(position);
+  }
 
   @override
   Future<void> setVolume(double volume) =>

@@ -21,6 +21,7 @@ import '../widgets/video_surface.dart';
 import 'gaze_menu.dart';
 import 'gaze_target.dart';
 import 'vr_browser_panel.dart';
+import 'vr_delete_confirm_panel.dart';
 
 /// Split-screen (side-by-side) VR view for cardboard-style headsets.
 /// Supports in-VR folder/file browsing, video switching, and gaze HUD controls.
@@ -55,6 +56,10 @@ class _VrViewState extends State<VrView> {
   String? _lockedId;
   String? _focusedLabel;
   bool _focusedRepeatable = false;
+  int _focusedDwellMs = AppConstants.gazeDwellMs;
+  double? _seekFraction;
+  double? _seekAnchorFraction;
+  double? _lockedSeekFraction;
   double _progress = 0.0;
   DateTime? _focusStart;
 
@@ -79,6 +84,10 @@ class _VrViewState extends State<VrView> {
     _lockedId = null;
     _focusedLabel = null;
     _focusedRepeatable = false;
+    _focusedDwellMs = AppConstants.gazeDwellMs;
+    _seekFraction = null;
+    _seekAnchorFraction = null;
+    _lockedSeekFraction = null;
     _focusStart = null;
     _progress = 0.0;
     _gazeState.value = const VrGazeFocusState();
@@ -122,6 +131,18 @@ class _VrViewState extends State<VrView> {
         hitY.abs() <= (geo.worldVideoH * zoom) / 2;
   }
 
+  double _confirmWidth(VrOpticsGeometry geo) =>
+      (geo.worldBrowserW * 0.88).clamp(220.0, 440.0);
+
+  double _confirmHeight(VrOpticsGeometry geo) =>
+      (geo.worldBrowserH * 0.70).clamp(135.0, 220.0);
+
+  String _fmtDuration(Duration d) {
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final sec = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '${d.inHours > 0 ? '${d.inHours}:' : ''}$m:$sec';
+  }
+
   bool _isRepeatableMenuAction(GazeAction action) {
     return action == GazeAction.seekBackward ||
         action == GazeAction.seekForward ||
@@ -136,6 +157,19 @@ class _VrViewState extends State<VrView> {
     if (!mounted || geo == null) return;
 
     final playerState = widget.cubit.state;
+    if (playerState.isDeletingVideo || playerState.isSwitchingVideo) {
+      if (_focusedId != null || _gazeState.value.hasFocus) {
+        _focusedId = null;
+        _focusedLabel = null;
+        _seekFraction = null;
+        _seekAnchorFraction = null;
+        _focusStart = null;
+        _progress = 0.0;
+        _gazeState.value = const VrGazeFocusState();
+      }
+      return;
+    }
+
     final isBrowserOpen =
         playerState.vrBrowserOpen || playerState.filePath == null;
     final look = widget.gyro.look.value;
@@ -143,76 +177,152 @@ class _VrViewState extends State<VrView> {
     String? hitId;
     String? hitLabel;
     bool hitRepeatable = false;
+    int hitDwellMs = AppConstants.gazeDwellMs;
+    double? hitSeekFraction;
 
-    // 1. Hit-test VR folder/file browser panel when visible.
-    if (isBrowserOpen) {
-      final browserMatrix = worldPlaneTransform(
+    if (playerState.deleteConfirmOpen) {
+      // Exclusive hit-test on the delete confirmation dialog.
+      final confirmW = _confirmWidth(geo);
+      final confirmH = _confirmHeight(geo);
+      final confirmMatrix = worldPlaneTransform(
         yaw: look.dx,
         pitch: look.dy,
         yOffset: geo.worldVideoY,
         planeScale: _zoom.value,
       );
-      final localCentered = intersectPlaneLocal(browserMatrix);
+      final localCentered = intersectPlaneLocal(confirmMatrix);
       if (localCentered != null) {
         final panelPt = Offset(
-          localCentered.dx + geo.worldBrowserW / 2,
-          localCentered.dy + geo.worldBrowserH / 2,
+          localCentered.dx + confirmW / 2,
+          localCentered.dy + confirmH / 2,
         );
         if (panelPt.dx >= 0 &&
-            panelPt.dx <= geo.worldBrowserW &&
+            panelPt.dx <= confirmW &&
             panelPt.dy >= 0 &&
-            panelPt.dy <= geo.worldBrowserH) {
-          final browserTargets = VrBrowserPanel.activeTargets(
-            geo.worldBrowserW,
-            geo.worldBrowserH,
-            widget.browserCubit.state,
-            playerState.filePath != null,
-          );
-          for (final t in browserTargets) {
+            panelPt.dy <= confirmH) {
+          for (final t
+              in VrDeleteConfirmPanel.activeTargets(confirmW, confirmH)) {
             if (t.rect.contains(panelPt)) {
-              hitId = 'browser:${t.id}';
+              hitId = 'confirm_delete:${t.id}';
               hitLabel = t.label;
-              hitRepeatable = t.repeatable;
+              hitDwellMs = t.id == 'confirm'
+                  ? AppConstants.gazeDeleteConfirmDwellMs
+                  : AppConstants.gazeDwellMs;
               break;
             }
           }
         }
       }
-    }
-
-    // 2. Hit-test bottom GazeMenu buttons if nothing on browser panel was hit.
-    if (hitId == null) {
-      final cyclopeanMenuMatrix = worldPlaneTransform(
-        yaw: look.dx,
-        pitch: look.dy,
-        yOffset: geo.menuWorldY(_zoom.value, isBrowserOpen: isBrowserOpen),
-      );
-      int bestMenuIdx = -1;
-      double bestDist = AppConstants.gazeHitRadius;
-      for (int i = 0; i < GazeMenu.targets.length; i++) {
-        if (!GazeMenu.isTargetEnabled(GazeMenu.targets[i].action, playerState)) {
-          continue;
-        }
-        final local =
-            GazeMenu.buttonLocalCenter(i, geo.worldMenuW, geo.worldMenuH);
-        final projected =
-            projectPlanePoint(cyclopeanMenuMatrix, local.dx, local.dy);
-        if (projected == null) continue;
-        final d = projected.distance;
-        if (d <= bestDist) {
-          bestDist = d;
-          bestMenuIdx = i;
+    } else {
+      // 1. Hit-test VR folder/file browser panel when visible.
+      if (isBrowserOpen) {
+        final browserMatrix = worldPlaneTransform(
+          yaw: look.dx,
+          pitch: look.dy,
+          yOffset: geo.worldVideoY,
+          planeScale: _zoom.value,
+        );
+        final localCentered = intersectPlaneLocal(browserMatrix);
+        if (localCentered != null) {
+          final panelPt = Offset(
+            localCentered.dx + geo.worldBrowserW / 2,
+            localCentered.dy + geo.worldBrowserH / 2,
+          );
+          if (panelPt.dx >= 0 &&
+              panelPt.dx <= geo.worldBrowserW &&
+              panelPt.dy >= 0 &&
+              panelPt.dy <= geo.worldBrowserH) {
+            final browserTargets = VrBrowserPanel.activeTargets(
+              geo.worldBrowserW,
+              geo.worldBrowserH,
+              widget.browserCubit.state,
+              playerState.filePath != null,
+            );
+            for (final t in browserTargets) {
+              if (t.rect.contains(panelPt)) {
+                hitId = 'browser:${t.id}';
+                hitLabel = t.label;
+                hitRepeatable = t.repeatable;
+                break;
+              }
+            }
+          }
         }
       }
-      if (bestMenuIdx >= 0) {
-        hitId = 'menu:$bestMenuIdx';
-        hitLabel = GazeMenu.targets[bestMenuIdx].label;
-        hitRepeatable =
-            _isRepeatableMenuAction(GazeMenu.targets[bestMenuIdx].action);
+
+      // 2. Hit-test bottom GazeMenu seekbar & buttons if nothing on browser hit.
+      if (hitId == null) {
+        final cyclopeanMenuMatrix = worldPlaneTransform(
+          yaw: look.dx,
+          pitch: look.dy,
+          yOffset: geo.menuWorldY(_zoom.value, isBrowserOpen: isBrowserOpen),
+        );
+
+        if (playerState.filePath != null &&
+            playerState.status.duration.inMilliseconds > 0) {
+          final menuCentered = intersectPlaneLocal(cyclopeanMenuMatrix);
+          if (menuCentered != null) {
+            final menuPt = Offset(
+              menuCentered.dx + geo.worldMenuW / 2,
+              menuCentered.dy + geo.worldMenuH / 2,
+            );
+            final seekRect =
+                GazeMenu.seekBarRect(geo.worldMenuW, geo.worldMenuH);
+            if (seekRect.inflate(4.0).contains(menuPt)) {
+              final frac = ((menuPt.dx - seekRect.left) / seekRect.width)
+                  .clamp(0.0, 1.0);
+              hitId = 'seekbar';
+              hitSeekFraction = frac;
+              final targetDur = Duration(
+                milliseconds:
+                    (playerState.status.duration.inMilliseconds * frac).round(),
+              );
+              hitLabel = 'Перемотка → ${_fmtDuration(targetDur)}';
+              hitDwellMs = AppConstants.gazeSeekDwellMs;
+            }
+          }
+        }
+
+        if (hitId == null) {
+          int bestMenuIdx = -1;
+          double bestDist =
+              (GazeMenu.buttonSize(geo.worldMenuW, geo.worldMenuH) * 0.65)
+                  .clamp(18.0, AppConstants.gazeHitRadius);
+          for (int i = 0; i < GazeMenu.targets.length; i++) {
+            if (!GazeMenu.isTargetEnabled(
+                GazeMenu.targets[i].action, playerState)) {
+              continue;
+            }
+            final local =
+                GazeMenu.buttonLocalCenter(i, geo.worldMenuW, geo.worldMenuH);
+            final projected =
+                projectPlanePoint(cyclopeanMenuMatrix, local.dx, local.dy);
+            if (projected == null) continue;
+            final d = projected.distance;
+            if (d <= bestDist) {
+              bestDist = d;
+              bestMenuIdx = i;
+            }
+          }
+          if (bestMenuIdx >= 0) {
+            hitId = 'menu:$bestMenuIdx';
+            hitLabel = GazeMenu.targets[bestMenuIdx].label;
+            hitRepeatable =
+                _isRepeatableMenuAction(GazeMenu.targets[bestMenuIdx].action);
+          }
+        }
       }
     }
 
-    if (hitId != _lockedId) {
+    if (_lockedId == 'seekbar') {
+      if (hitId != 'seekbar' ||
+          hitSeekFraction == null ||
+          _lockedSeekFraction == null ||
+          (hitSeekFraction - _lockedSeekFraction!).abs() > 0.055) {
+        _lockedId = null;
+        _lockedSeekFraction = null;
+      }
+    } else if (hitId != _lockedId) {
       _lockedId = null;
     }
 
@@ -222,28 +332,54 @@ class _VrViewState extends State<VrView> {
       _focusedId = focusedNow;
       _focusedLabel = focusedNow != null ? hitLabel : null;
       _focusedRepeatable = focusedNow != null && hitRepeatable;
+      _focusedDwellMs = hitDwellMs;
+      _seekFraction = focusedNow == 'seekbar' ? hitSeekFraction : null;
+      _seekAnchorFraction = focusedNow == 'seekbar' ? hitSeekFraction : null;
       _focusStart = focusedNow != null ? DateTime.now() : null;
       _progress = 0.0;
+    } else if (focusedNow == 'seekbar' && hitSeekFraction != null) {
+      _seekFraction = hitSeekFraction;
+      _focusedLabel = hitLabel;
+      if (_seekAnchorFraction == null ||
+          (hitSeekFraction - _seekAnchorFraction!).abs() > 0.045) {
+        _seekAnchorFraction = hitSeekFraction;
+        _focusStart = DateTime.now();
+        _progress = 0.0;
+      }
     }
 
     if (_focusedId != null && _focusStart != null) {
       final elapsed = DateTime.now().difference(_focusStart!).inMilliseconds;
-      _progress = (elapsed / AppConstants.gazeDwellMs).clamp(0.0, 1.0);
+      _progress = (elapsed / _focusedDwellMs).clamp(0.0, 1.0);
       if (_progress >= 1.0) {
         final triggeredId = _focusedId!;
-        final repeatable = _focusedRepeatable;
-        if (repeatable) {
-          _focusStart = DateTime.now();
-          _progress = 0.0;
-        } else {
-          _lockedId = triggeredId;
+        if (triggeredId == 'seekbar') {
+          final seekFrac = _seekFraction ?? _seekAnchorFraction ?? 0.0;
+          _lockedId = 'seekbar';
+          _lockedSeekFraction = _seekAnchorFraction ?? seekFrac;
           _focusedId = null;
           _focusedLabel = null;
           _focusedRepeatable = false;
+          _seekFraction = null;
+          _seekAnchorFraction = null;
           _focusStart = null;
           _progress = 0.0;
+          _fireSeekFraction(seekFrac);
+        } else {
+          final repeatable = _focusedRepeatable;
+          if (repeatable) {
+            _focusStart = DateTime.now();
+            _progress = 0.0;
+          } else {
+            _lockedId = triggeredId;
+            _focusedId = null;
+            _focusedLabel = null;
+            _focusedRepeatable = false;
+            _focusStart = null;
+            _progress = 0.0;
+          }
+          _fireTargetId(triggeredId);
         }
-        _fireTargetId(triggeredId);
       }
     }
 
@@ -256,6 +392,13 @@ class _VrViewState extends State<VrView> {
   VrGazeFocusState _buildFocusState() {
     final id = _focusedId;
     if (id == null) return const VrGazeFocusState();
+    if (id == 'seekbar') {
+      return VrGazeFocusState(
+        seekFraction: _seekFraction,
+        hintLabel: _focusedLabel,
+        progress: _progress,
+      );
+    }
     if (id.startsWith('menu:')) {
       final idx = int.tryParse(id.substring(5)) ?? -1;
       return VrGazeFocusState(
@@ -271,10 +414,31 @@ class _VrViewState extends State<VrView> {
         progress: _progress,
       );
     }
+    if (id.startsWith('confirm_delete:')) {
+      return VrGazeFocusState(
+        deleteConfirmTargetId: id.substring(15),
+        hintLabel: _focusedLabel,
+        progress: _progress,
+      );
+    }
     return const VrGazeFocusState();
   }
 
   void _onTapScreen() {
+    if (_focusedId == 'seekbar') {
+      final seekFrac = _seekFraction ?? _seekAnchorFraction ?? 0.0;
+      _lockedId = 'seekbar';
+      _lockedSeekFraction = seekFrac;
+      _focusedId = null;
+      _focusedLabel = null;
+      _seekFraction = null;
+      _seekAnchorFraction = null;
+      _focusStart = null;
+      _progress = 0.0;
+      _gazeState.value = _buildFocusState();
+      _fireSeekFraction(seekFrac);
+      return;
+    }
     if (_focusedId != null) {
       final triggered = _focusedId!;
       if (!_focusedRepeatable) {
@@ -294,6 +458,21 @@ class _VrViewState extends State<VrView> {
     }
   }
 
+  void _fireSeekFraction(double fraction) {
+    final durMs = widget.cubit.state.status.duration.inMilliseconds;
+    if (durMs <= 0) return;
+    final target =
+        Duration(milliseconds: (durMs * fraction.clamp(0.0, 1.0)).round());
+    widget.cubit.seek(target);
+  }
+
+  Future<void> _handleDeleteConfirmed() async {
+    final deleted = await widget.cubit.confirmDeleteCurrentVideo();
+    if (deleted && mounted) {
+      await widget.browserCubit.refresh();
+    }
+  }
+
   void _fireTargetId(String id) {
     if (id.startsWith('menu:')) {
       final idx = int.tryParse(id.substring(5));
@@ -304,6 +483,15 @@ class _VrViewState extends State<VrView> {
     }
     if (id.startsWith('browser:')) {
       _fireBrowserAction(id.substring(8));
+      return;
+    }
+    if (id.startsWith('confirm_delete:')) {
+      final actionId = id.substring(15);
+      if (actionId == 'cancel') {
+        widget.cubit.cancelDeleteCurrentVideo();
+      } else if (actionId == 'confirm') {
+        unawaited(_handleDeleteConfirmed());
+      }
     }
   }
 
@@ -382,6 +570,8 @@ class _VrViewState extends State<VrView> {
         _startRecenterCountdown();
       case GazeAction.exit:
         _exitVrMode();
+      case GazeAction.deleteVideo:
+        cubit.requestDeleteCurrentVideo();
     }
   }
 
@@ -412,6 +602,8 @@ class _VrViewState extends State<VrView> {
     final isBrowserOpen =
         playerState.vrBrowserOpen || playerState.filePath == null;
     final hasVideo = playerState.filePath != null;
+    final showBrowser = isBrowserOpen && !playerState.deleteConfirmOpen;
+    final showDeleteConfirm = playerState.deleteConfirmOpen;
 
     final videoChild = hasVideo
         ? RepaintBoundary(
@@ -426,7 +618,7 @@ class _VrViewState extends State<VrView> {
           )
         : const SizedBox.shrink();
 
-    final browserChild = isBrowserOpen
+    final browserChild = showBrowser
         ? RepaintBoundary(
             child: VrBrowserPanel(
               browserCubit: widget.browserCubit,
@@ -435,6 +627,17 @@ class _VrViewState extends State<VrView> {
               hasVideo: hasVideo,
               width: geo.worldBrowserW,
               height: geo.worldBrowserH,
+            ),
+          )
+        : const SizedBox.shrink();
+
+    final deleteConfirmChild = showDeleteConfirm
+        ? RepaintBoundary(
+            child: VrDeleteConfirmPanel(
+              videoTitle: playerState.currentTitle ?? 'Текущее видео',
+              gazeListenable: _gazeState,
+              width: _confirmWidth(geo),
+              height: _confirmHeight(geo),
             ),
           )
         : const SizedBox.shrink();
@@ -489,7 +692,7 @@ class _VrViewState extends State<VrView> {
                       ),
                     ),
                   // 2. Main VR file/folder browser panel.
-                  if (isBrowserOpen)
+                  if (showBrowser)
                     Center(
                       child: OverflowBox(
                         minWidth: 0,
@@ -500,6 +703,34 @@ class _VrViewState extends State<VrView> {
                           firstListenable: widget.gyro.look,
                           secondListenable: _zoom,
                           child: browserChild,
+                          builder: (context, look, zoom, child) {
+                            return Transform(
+                              alignment: Alignment.center,
+                              transform: worldPlaneTransform(
+                                yaw: look.dx,
+                                pitch: look.dy,
+                                yOffset: geo.worldVideoY,
+                                planeScale: zoom,
+                                ipdShift: convergenceShift,
+                              ),
+                              child: child,
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  // 2b. Stereo delete confirmation panel.
+                  if (showDeleteConfirm)
+                    Center(
+                      child: OverflowBox(
+                        minWidth: 0,
+                        maxWidth: double.infinity,
+                        minHeight: 0,
+                        maxHeight: double.infinity,
+                        child: ValueListenableBuilder2<Offset, double>(
+                          firstListenable: widget.gyro.look,
+                          secondListenable: _zoom,
+                          child: deleteConfirmChild,
                           builder: (context, look, zoom, child) {
                             return Transform(
                               alignment: Alignment.center,
@@ -550,14 +781,16 @@ class _VrViewState extends State<VrView> {
                       firstListenable: widget.gyro.look,
                       secondListenable: _zoom,
                       builder: (context, look, zoom, _) {
-                        final onVideo =
-                            !isBrowserOpen && _isReticleOnVideo(geo, look, zoom);
+                        final onVideo = !isBrowserOpen &&
+                            !showDeleteConfirm &&
+                            _isReticleOnVideo(geo, look, zoom);
                         return ValueListenableBuilder<VrGazeFocusState>(
                           valueListenable: _gazeState,
                           builder: (context, gaze, _) {
-                            final visible =
-                                isBrowserOpen || !onVideo || gaze.hasFocus;
-                            return AnimatedOpacity(
+                            final visible = isBrowserOpen ||
+                                showDeleteConfirm ||
+                                !onVideo ||
+                                gaze.hasFocus;
                               opacity: visible ? 1.0 : 0.0,
                               duration: const Duration(milliseconds: 120),
                               child: _Reticle(active: gaze.hasFocus),

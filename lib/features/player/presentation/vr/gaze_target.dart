@@ -14,6 +14,7 @@ enum GazeAction {
   recenter,
   zoomIn,
   exit,
+  deleteVideo,
 }
 
 /// A gaze-selectable target in the VR HUD bar.

@@ -18,7 +18,9 @@ abstract class PlayerRepository {
   /// Continuous playback state stream.
   Stream<PlayerStatus> get status;
 
-  Future<void> open(String path);
+  Future<void> open(String path, {Duration? startPosition});
+
+  Future<void> stop();
 
   /// Recreate the engine at a new output resolution and resume the current
   /// media. Does not release the underlying file descriptor (so the same

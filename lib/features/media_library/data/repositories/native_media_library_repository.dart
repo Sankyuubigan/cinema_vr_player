@@ -206,4 +206,16 @@ class NativeMediaLibraryRepository implements MediaLibraryRepository {
       throw Failure('Нет доступа к папке (возможно, она перемещена): ${e.message}');
     }
   }
+
+  @override
+  Future<bool> deleteVideo(String uri) async {
+    try {
+      final deleted =
+          await _channel.invokeMethod<bool>('deleteVideo', {'uri': uri});
+      return deleted ?? false;
+    } on PlatformException catch (e) {
+      AppLogger.e('deleteVideo($uri) failed: ${e.code} ${e.message}');
+      throw Failure(e.message ?? 'Не удалось удалить видеофайл');
+    }
+  }
 }

@@ -13,6 +13,9 @@ class PlayerState {
   final List<MediaVideoEntry> playlist;
   final int currentIndex;
   final bool isSwitchingVideo;
+  final bool isDeletingVideo;
+  final bool deleteConfirmOpen;
+  final String? vrNoticeMessage;
   final bool vrBrowserOpen;
 
   const PlayerState({
@@ -25,6 +28,9 @@ class PlayerState {
     this.playlist = const [],
     this.currentIndex = -1,
     this.isSwitchingVideo = false,
+    this.isDeletingVideo = false,
+    this.deleteConfirmOpen = false,
+    this.vrNoticeMessage,
     this.vrBrowserOpen = false,
   });
 
@@ -62,23 +68,34 @@ class PlayerState {
     String? filePath,
     bool clearFilePath = false,
     String? currentUri,
+    bool clearCurrentUri = false,
     String? currentTitle,
+    bool clearCurrentTitle = false,
     String? currentFolderTitle,
     List<MediaVideoEntry>? playlist,
     int? currentIndex,
     bool? isSwitchingVideo,
+    bool? isDeletingVideo,
+    bool? deleteConfirmOpen,
+    String? vrNoticeMessage,
+    bool clearVrNotice = false,
     bool? vrBrowserOpen,
   }) {
     return PlayerState(
       viewMode: viewMode ?? this.viewMode,
       status: status ?? this.status,
       filePath: clearFilePath ? null : (filePath ?? this.filePath),
-      currentUri: currentUri ?? this.currentUri,
-      currentTitle: currentTitle ?? this.currentTitle,
+      currentUri: clearCurrentUri ? null : (currentUri ?? this.currentUri),
+      currentTitle:
+          clearCurrentTitle ? null : (currentTitle ?? this.currentTitle),
       currentFolderTitle: currentFolderTitle ?? this.currentFolderTitle,
       playlist: playlist ?? this.playlist,
       currentIndex: currentIndex ?? this.currentIndex,
       isSwitchingVideo: isSwitchingVideo ?? this.isSwitchingVideo,
+      isDeletingVideo: isDeletingVideo ?? this.isDeletingVideo,
+      deleteConfirmOpen: deleteConfirmOpen ?? this.deleteConfirmOpen,
+      vrNoticeMessage:
+          clearVrNotice ? null : (vrNoticeMessage ?? this.vrNoticeMessage),
       vrBrowserOpen: vrBrowserOpen ?? this.vrBrowserOpen,
     );
   }

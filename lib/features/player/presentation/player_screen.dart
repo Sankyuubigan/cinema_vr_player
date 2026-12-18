@@ -8,6 +8,7 @@ import '../../../core/utils/logger.dart';
 import '../../media_library/domain/entities/media_library_models.dart';
 import '../../media_library/domain/repositories/media_library_repository.dart';
 import '../../media_library/presentation/cubit/vr_browser_cubit.dart';
+import '../../recent/data/playback_progress_service.dart';
 import '../../recent/data/recent_videos_service.dart';
 import '../data/datasources/native_video_picker.dart';
 import '../domain/entities/view_mode.dart';
@@ -62,6 +63,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _repository,
       sl<NativeVideoPicker>(),
       sl<RecentVideosService>(),
+      sl<PlaybackProgressService>(),
+      sl<MediaLibraryRepository>(),
       widget.filePath,
       initialViewMode: widget.initialViewMode,
       initialUri: widget.initialUri,
@@ -114,6 +117,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void dispose() {
     final activePath = _cubit.state.filePath;
+    unawaited(_cubit.saveCurrentProgress(flush: true));
     _gyro.dispose();
     unawaited(_releasePlayer(activePath));
     _browserCubit.close();

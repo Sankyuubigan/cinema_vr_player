@@ -23,15 +23,21 @@ class PlayerLoadingOverlay extends StatelessWidget {
     return BlocBuilder<PlayerCubit, PlayerState>(
       bloc: cubit,
       builder: (context, state) {
-        if (state.filePath == null && !state.isSwitchingVideo) {
+        if (state.filePath == null &&
+            !state.isSwitchingVideo &&
+            !state.isDeletingVideo) {
           return const SizedBox.shrink();
         }
-        if (state.vrBrowserOpen && !state.isSwitchingVideo) {
+        if (state.vrBrowserOpen &&
+            !state.isSwitchingVideo &&
+            !state.isDeletingVideo) {
           return const SizedBox.shrink();
         }
 
         final s = state.status;
-        if (s.error != null && !state.isSwitchingVideo) {
+        if (s.error != null &&
+            !state.isSwitchingVideo &&
+            !state.isDeletingVideo) {
           final box = Center(
             child: Container(
               constraints: BoxConstraints(maxWidth: compact ? 260 : 380),
@@ -86,15 +92,20 @@ class PlayerLoadingOverlay extends StatelessWidget {
           return compact ? IgnorePointer(child: box) : box;
         }
 
-        final showLoading =
-            state.isSwitchingVideo || s.isOpening || s.isBuffering || !s.hasFirstFrame;
+        final showLoading = state.isDeletingVideo ||
+            state.isSwitchingVideo ||
+            s.isOpening ||
+            s.isBuffering ||
+            !s.hasFirstFrame;
         if (!showLoading) return const SizedBox.shrink();
 
-        final label = state.isSwitchingVideo
-            ? 'Переключение видео…'
-            : (s.isOpening || !s.hasFirstFrame
-                ? (s.openingStage ?? 'Открытие видео…')
-                : 'Буферизация…');
+        final label = state.isDeletingVideo
+            ? 'Удаление файла…'
+            : (state.isSwitchingVideo
+                ? 'Переключение видео…'
+                : (s.isOpening || !s.hasFirstFrame
+                    ? (s.openingStage ?? 'Открытие видео…')
+                    : 'Буферизация…'));
 
         return IgnorePointer(
           child: Center(

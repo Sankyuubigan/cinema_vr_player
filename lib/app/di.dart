@@ -8,6 +8,7 @@ import '../features/player/data/repositories/media_kit_player_repository.dart';
 import '../features/player/domain/entities/resolution_mode.dart';
 import '../features/player/domain/repositories/decoder_repository.dart';
 import '../features/player/domain/repositories/player_repository.dart';
+import '../features/recent/data/playback_progress_service.dart';
 import '../features/recent/data/recent_videos_service.dart';
 import '../features/vr_calibration/data/repositories/vr_calibration_repository_impl.dart';
 import '../features/vr_calibration/domain/repositories/vr_calibration_repository.dart';
@@ -31,6 +32,9 @@ void configureDependencies() {
   sl.registerLazySingleton<DecoderRepository>(() => DecoderCapabilitiesNative());
   sl.registerLazySingleton<NativeVideoPicker>(() => NativeVideoPicker());
   sl.registerLazySingleton<RecentVideosService>(() => RecentVideosService());
+  sl.registerLazySingleton<PlaybackProgressService>(
+    () => PlaybackProgressService(),
+  );
   sl.registerLazySingleton<MediaLibraryRepository>(
     () => NativeMediaLibraryRepository(),
   );
