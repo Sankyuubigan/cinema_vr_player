@@ -436,7 +436,7 @@ class VideoCutterCubit extends Cubit<VideoCutterState> {
 
   Future<void> seekPlayerToUs(int timeUs) async {
     _splicePreviewRange = null;
-    final clamped = timeUs.clamp(0, math.max(0, state.totalDurationUs));
+    final clamped = timeUs.clamp(0, math.max(0, state.totalDurationUs)).toInt();
     await _playerRepository.seek(Duration(microseconds: clamped));
   }
 
@@ -526,10 +526,12 @@ class VideoCutterCubit extends Cubit<VideoCutterState> {
 
     int nextBIdx = _lowerBoundIndex(ptsB, nextA + 1);
     if (nextBIdx >= ptsB.length) nextBIdx = ptsB.length - 1;
-    final desiredEnd = math.min(
-      targetSeg.endUs,
-      nextA + math.max(1000000, targetSeg.durationUs ~/ 3),
-    );
+    final desiredEnd = math
+        .min(
+          targetSeg.endUs,
+          nextA + math.max(1000000, targetSeg.durationUs ~/ 3),
+        )
+        .toInt();
     int candidateBIdx = _nearestIndex(ptsB, desiredEnd);
     if (ptsB[candidateBIdx] <= nextA) {
       candidateBIdx = nextBIdx;
@@ -688,7 +690,8 @@ class VideoCutterCubit extends Cubit<VideoCutterState> {
   void _seekPlayerImmediate(int timeUs) {
     _playerSeekDebounce?.cancel();
     final durUs = state.totalDurationUs;
-    final safeUs = durUs > 0 ? timeUs.clamp(0, math.max(0, durUs - 50000)) : timeUs;
+    final safeUs =
+        durUs > 0 ? timeUs.clamp(0, math.max(0, durUs - 50000)).toInt() : timeUs;
     unawaited(
       _playerRepository.seek(Duration(microseconds: safeUs)).catchError((Object _) {}),
     );
