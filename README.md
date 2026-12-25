@@ -1,17 +1,119 @@
-# vr_video_player
+# VR Video Player
 
-A new Flutter project.
+VR-кинотеатр для Android: смотрит локальные видео в иммерсивном режиме и в
+split-screen для очков Cardboard. Есть гироскопический обзор, gaze-меню с
+задержкой срабатывания, VR-браузер файлов, калибровка 35 моделей очков, нативная
+обрезка без перекодирования и обновление APK с GitHub.
 
-## Getting Started
+Стек: **Flutter** (Dart), `media_kit` (libmpv + dav1d), `flutter_bloc` + `get_it`,
+`sensors_plus`, нативные Kotlin-хелперы для MediaCodec, MediaExtractor/MediaMuxer
+и SAF.
 
-This project is a starting point for a Flutter application.
+## Возможности
 
-A few resources to get you started if this is your first Flutter project:
+- **Два режима просмотра.**
+  - `normal` — иммерсивный кинотеатр: один экран, тач-управление, зум, обзор
+    гироскопом (экран «закреплён в пространстве»).
+  - `vr` — split-screen side-by-side для очков: два глаза с IPD-смещением,
+    видео вращается с гироскопом, а управление — статичный HUD снизу, вне кадра.
+- **Gaze-меню с dwell.** Наведение взглядом на кнопку HUD; срабатывание через
+  1.3 с, перемотка — 2.2 с, подтверждение удаления — 2.0 с (защита от случайных
+  действий). Сетка кнопок 6×2, кнопки «Центр», зум, перемотка ±10 с, громкость.
+- **VR-браузер файлов.** Папки через Storage Access Framework, карточки по 4 на
+  страницу, навигация взглядом, обновление, возврат, удаление с подтверждением.
+- **Калибровка очков.** 35 встроенных профилей (Cardboard, Cardboard V2, Daydream,
+  Gear VR, BOBO, HOMiDO, VR BOX и др.), свой профиль, настройка размера экрана,
+  межлинзового расстояния, вертикального центра, дисторсии и FOV. Импорт и экспорт
+  **Cardboard URI** (`http://google.com/cardboard/cfg?p=...`, protobuf DeviceParams).
+  Есть тест-комната с живым split-screen и гироскопом.
+- **Нативный обрезчик без перекодирования.** `MediaExtractor` + `MediaMuxer`
+  копируют сэмплы: видео не перекодируется, звук можно включить или отключить.
+  Обрезка привязана к ключевым кадрам; поддерживаются кодеки, которые умеет
+  системный муксер (H.264, H.265/HEVC, VP8/VP9).
+- **AV1 и диагностика декодеров.** `media_kit` бандлит FFmpeg + dav1d, поэтому
+  AV1 (включая 4K 10-bit) декодируется на любом устройстве. Экран «Кодеки
+  устройства» читает `MediaCodecList` и показывает, что пойдёт аппаратно
+  (зелёное), только софтверно (жёлтое) или не поддерживается (серое).
+- **Режимы разрешения.** Родное (без даунскейла), 1080p, 720p — для слабых
+  устройств.
+- **Недавние и продолжение.** До 5 недавних видео, до 200 сохранённых позиций
+  просмотра — возврат к фильму продолжается с места остановки.
+- **Обновления с GitHub.** Проверка `latest.json` (primary) с фоллбэком на
+  GitHub Releases, скачивание APK и установка системным установщиком через
+  `FileProvider`.
+- **Логи.** Вкладка «Логи» и файл `test/last_logs` в документах приложения,
+  каждая строка с таймстампом.
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## Требования
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+- **Flutter** `>= 3.24.0`, Dart SDK `^3.5.0` (проект собран на Flutter 3.47.2).
+- **Android**:
+  - `minSdk = flutter.minSdkVersion` — для Flutter 3.47.2 это **API 24
+    (Android 7.0)**;
+  - `targetSdk = 28` (sideload-сборка, не для Google Play);
+  - в `AGENTS.md` целевая планка указана как **Android 9+**.
+- **Устройство с гироскопом** для VR-режима; эмулятор не воспроизводит поведение
+  гироскопа и набор аппаратных кодеков.
+- Для установки по USB — включённая отладка и `adb`.
+
+## Сборка и установка
+
+```bash
+flutter pub get
+flutter build apk          # release-APK в build/app/outputs/flutter-apk/
+flutter install            # установка на подключённое устройство
+flutter run                # быстрый запуск с hot reload
+```
+
+Перед установкой проверить, что телефон виден: `flutter devices` или `adb devices`.
+Изменения считаются проверенными только после сборки и запуска на реальном
+устройстве.
+
+## Структура
+
+Clean Architecture по фичам: `data` (репозитории, источники), `domain`
+(сущности, интерфейсы), `presentation` (экраны, cubit'ы, виджеты).
+
+```
+lib/
+├── main.dart                     инициализация media_kit, логов, DI, immersive
+├── app/di.dart                   get_it: репозитории, сервисы, cubit'ы
+├── core/
+│   ├── constants/app_constants.dart  dwell-тайминги, зум, IPD, лимиты обзора
+│   ├── errors/failures.dart
+│   └── utils/                    логгер и listenables
+├── features/
+│   ├── file_explorer/            стартовый экран: файл, недавние, папки
+│   ├── player/
+│   │   ├── data/                 media_kit-репозиторий, MediaCodec, SAF-picker
+│   │   ├── domain/               ViewMode, ResolutionMode, DecoderCapability
+│   │   └── presentation/
+│   │       ├── cinema/           кинотеатр и гироскоп
+│   │       ├── vr/               split-screen, gaze-меню, VR-браузер
+│   │       ├── settings/         настройки, выбор шлема, обновления
+│   │       └── decoder_info_screen.dart
+│   ├── media_library/            SAF-папки и VR-браузер (cubit)
+│   ├── video_cutter/             обрезка: cubit, таймлайн, превью
+│   ├── vr_calibration/           35 профилей, Cardboard URI, тест-комната
+│   ├── recent/                   недавние и позиции просмотра
+│   ├── updates/                  проверка, скачивание и установка APK
+│   └── logs/                     экран логов
+└── android/app/src/main/kotlin/  MainActivity, MediaLibraryHelper, VideoCutterHelper
+```
+
+## Ограничения
+
+- **4K AV1 в реальном времени** требует аппаратного AV1-декодера (MediaCodec).
+  Если его нет (большинство телефонов, особенно старых), media_kit откатывается
+  на софтверный dav1d и выдаёт ~5–10 fps. Это ограничение устройства, а не
+  приложения; для плавного 4K нужен файл H.264/HEVC или телефон с AV1-HW.
+- **Обрезчик не перекодирует** и режет только по ключевым кадрам. Кодеки вне
+  списка системного муксера (например, AV1 на targetSdk 28) обрезать нельзя —
+  приложение честно показывает причину.
+- **Только локальные файлы**: сетевые потоки и онлайн-кинотеатры не поддерживаются.
+- **VR — split-screen для Cardboard**, без 6DoF-трекинга и WebXR; положение
+  головы интегрируется по гироскопу с ограничением углов.
+- `targetSdk 28` и `applicationId com.example.vr_video_player` — сборка для
+  sideload/USB, не для публикации в Google Play.
+- Эмулятор не заменяет реальное устройство: гироскоп и аппаратные кодеки
+  проверяются только на телефоне.
